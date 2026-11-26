@@ -1,0 +1,36 @@
+# Python runtime & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+out/
+*.log
+*.tmp
+
+# Node / Frontend (keep frontend/package-lock.json!)
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Hackathon datasets, truth labels, attacker artifacts & scratch tests
+dev/
+truth.json
+**/truth.json
+*attacker*
+scratch/
+test_stage*.py
+
+# Environment, secrets & keys
+.env
+.env.*
+*.pem
+*.key
+*.secret
+secrets/
+raksha_secret*
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.cache/
