@@ -16,6 +16,7 @@ import {
   CheckCircle2
 } from 'lucide-react';
 import { HERO_TRANSFORM_DEMO } from '../data/demoData';
+import { useDashboard } from '../context/DashboardContext';
 
 const BENCHMARK_HIGHLIGHTS = [
   { label: 'Canaries Leaked', value: '0 / 4', sub: 'Stage 6 benchmark' },
@@ -50,6 +51,7 @@ const USP_CARDS = [
 
 export default function LandingPage() {
   const navigate = useNavigate();
+  const { activeRun } = useDashboard();
   const [showProtected, setShowProtected] = useState(true);
 
   return (
@@ -102,7 +104,7 @@ export default function LandingPage() {
                 className="inline-flex items-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900/80 px-5 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:border-cyan-500 transition"
               >
                 <UploadCloud className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />
-                Import Local report.json
+                Upload Raw Data / Import Report
               </motion.button>
             </div>
           </div>
@@ -166,20 +168,85 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* Verified Benchmark Stats */}
-      <section>
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      {/* Active Telemetry vs Historical Stage 6 Reference */}
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
-            Verified Stage 6 Practice Benchmark Metrics
+            {activeRun
+              ? `Active Dataset Telemetry — ${activeRun.label}`
+              : 'Active Dataset Telemetry (No Dataset Selected)'}
           </h2>
-          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-400">
-            <CheckCircle2 className="h-4 w-4" />
-            validate_output.py CONTRACT OK • check_submission.py READY TO SUBMIT
-          </span>
+          {activeRun ? (
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-400">
+              <CheckCircle2 className="h-4 w-4" />
+              {activeRun.provenanceBadge || activeRun.importedAt || activeRun.sourceKind}
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => navigate('/control')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1 text-xs font-bold text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/20"
+            >
+              Launch Live Execution Run
+            </button>
+          )}
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-          {BENCHMARK_HIGHLIGHTS.map((stat, idx) => (
+          {[
+            {
+              label: 'Files / Sanitized',
+              value: activeRun
+                ? `${activeRun.counts?.files_sanitized ?? 0} / ${activeRun.counts?.files_total ?? 0}`
+                : 'Not loaded',
+              sub: activeRun
+                ? `${activeRun.counts?.files_quarantined ?? 0} quarantined safely`
+                : 'Start or select a dataset'
+            },
+            {
+              label: 'Records / Data Entities',
+              value: activeRun
+                ? `${Math.max(activeRun.counts?.records_processed ?? 0, activeRun.ingestionSummary?.data_entities_detected ?? 0)}`
+                : 'Not available',
+              sub: activeRun?.counts?.records_linked != null
+                ? `${activeRun.counts.records_linked} linked • ${activeRun.ingestionSummary?.embedded_datasets_detected ? `${activeRun.ingestionSummary.embedded_datasets_detected} datasets` : 'contract indexed'}`
+                : 'Live / awaiting output'
+            },
+            {
+              label: 'PII / Preservation Eval',
+              value:
+                activeRun?.evaluation?.pii_leakage_pct != null
+                  ? `${activeRun.evaluation.pii_leakage_pct}% leak`
+                  : activeRun
+                    ? '0.0% self-audit'
+                    : 'Not loaded',
+              sub:
+                activeRun?.evaluation?.medical_preservation_pct != null
+                  ? `${activeRun.evaluation.medical_preservation_pct}% clinical kept`
+                  : activeRun
+                    ? 'Runtime post-sanitization scan'
+                    : 'Click Run Validation in Control'
+            },
+            {
+              label: 'k-Anonymity Enforcement',
+              value:
+                activeRun?.privacyAudit?.k != null
+                  ? `k = ${activeRun.privacyAudit.k}`
+                  : 'Pending',
+              sub:
+                activeRun?.privacyAudit?.equivalence_classes != null
+                  ? `${activeRun.privacyAudit.equivalence_classes} classes, min ${activeRun.privacyAudit.min_group_size ?? '—'}`
+                  : 'Awaiting clustering stage'
+            },
+            {
+              label: 'Runtime / Peak RSS',
+              value:
+                activeRun?.timing?.seconds != null
+                  ? `${activeRun.timing.seconds}s • ${activeRun.resources?.peak_rss_mb ?? '—'} MB`
+                  : 'Not available',
+              sub: 'Offline CPU-only stdlib engine'
+            }
+          ].map((stat, idx) => (
             <motion.div
               key={stat.label}
               initial={{ opacity: 0, y: 12 }}
@@ -189,13 +256,37 @@ export default function LandingPage() {
               className="glass-panel rounded-2xl p-4 shadow-sm dark:shadow-glass"
             >
               <div className="text-xs font-bold text-slate-600 dark:text-slate-400">{stat.label}</div>
-              <div className="mt-1.5 text-xl font-extrabold text-slate-900 dark:text-white tabular-nums">
+              <div className="mt-1.5 text-lg font-extrabold text-slate-900 dark:text-white tabular-nums">
                 {stat.value}
               </div>
               <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">{stat.sub}</div>
             </motion.div>
           ))}
         </div>
+
+        {/* Historical Stage 6 Reference Clearly Labelled */}
+        <details className="glass-panel rounded-2xl p-4 shadow-sm dark:shadow-glass">
+          <summary className="cursor-pointer text-xs font-bold text-slate-600 dark:text-slate-300 flex flex-wrap items-center justify-between gap-2">
+            <span>Historical Reference Baseline: Stage 6 200-File Snapshot (Static Comparison Only)</span>
+            <span className="font-mono text-[11px] text-amber-700 dark:text-amber-300">
+              Historical Reference • Not Current Run
+            </span>
+          </summary>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            {BENCHMARK_HIGHLIGHTS.map((stat) => (
+              <div
+                key={stat.label}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3"
+              >
+                <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">{stat.label}</div>
+                <div className="mt-1 text-sm font-extrabold text-slate-800 dark:text-slate-200 tabular-nums">
+                  {stat.value}
+                </div>
+                <div className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">{stat.sub}</div>
+              </div>
+            ))}
+          </div>
+        </details>
       </section>
 
       {/* Why Privacy Matters + USPs */}

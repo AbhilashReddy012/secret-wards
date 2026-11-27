@@ -3,13 +3,13 @@
 **Yugaantar DevForge · Track 3: Secret Wards**  
 **Team Name:** `Bug Stupifiers`
 
-An offline, CPU-only, deterministic clinical data de-identification, cross-hospital patient linkage, and formal `k`-anonymity privacy firewall written purely in Python's standard library.
+An offline, CPU-only, deterministic clinical data de-identification, cross-hospital patient linkage, and formal `k`-anonymity privacy firewall whose core CLI (`main.py`) runs purely in Python's standard library (with an optional authenticated AES-256-GCM localhost web controller in `tools/`).
 
 ---
 
 ## 1. Project Overview
 
-Hospitals, diagnostic laboratories, billing desks, and nursing wards routinely export heterogeneous clinical records in CSV, TSV, JSON, FHIR R4 Bundles, and multilingual free text (English, Hindi Devanagari, and Hinglish). **Secret Wards (Team Bug Stupifiers)** transforms raw multi-hospital patient folders into research-safe, contract-compliant, cross-linked datasets while stripping personal identifiers, preserving clinical facts (`diagnoses`, `medications`, `dosages`, `vitals`, `laboratory values`), enforcing `k >= 5` anonymity, and protecting against registry-linkage and targeted timeline attacks.
+Hospitals, diagnostic laboratories, billing desks, and nursing wards routinely export heterogeneous clinical records in CSV, TSV, JSON, JSONL, FHIR R4 Bundles, static Python datasets/source files (`.py`, inspected strictly without execution via `ast` and `tokenize`), and multilingual free text (English, Hindi Devanagari, and Hinglish). **Secret Wards (Team Bug Stupifiers)** transforms raw multi-hospital patient folders into research-safe, contract-compliant, cross-linked datasets while stripping personal identifiers, preserving clinical facts (`diagnoses`, `medications`, `dosages`, `vitals`, `laboratory values`), enforcing `k >= 5` anonymity, and protecting against registry-linkage and targeted timeline attacks.
 
 ---
 
@@ -27,7 +27,7 @@ Naive regular-expression redaction fails in clinical settings for four reasons:
 ## 3. System Architecture
 
 ```
-  Input Directory (read-only: CSV, TSV, JSON, FHIR R4, TXT, unsupported binaries)
+  Input Directory (read-only: CSV, TSV, JSON, JSONL, FHIR R4, TXT, .py non-executing, binaries)
          │
          ▼
   ┌─────────────────────────────────────────────────────────────────────────┐
@@ -68,11 +68,13 @@ Naive regular-expression redaction fails in clinical settings for four reasons:
 
 | File | Role |
 |---|---|
-| `main.py` | CLI entrypoint, Pass 1/Pass 2 orchestrator, structured field classifiers, policy engine, FHIR handling, path/symlink guards, report exporter |
+| `main.py` | CLI entrypoint, Pass 1/Pass 2 orchestrator, universal JSON/JSONL schema discovery, non-executing Mode A/B `.py` inspector, FHIR handling, path/symlink guards, report exporter |
 | `freetext_pii.py` | Multilingual context-aware free-text cleaner (`C/O`, `K/C/O`, `H/O`, doctors, doses, Hindi/Hinglish/Latin cues, labeled fields, date/age/address rules) |
 | `hidden_pii.py` | Index-mapped Unicode normalization shadow, Base64 attachment inspector/cleaner, HMAC-keyed relative path sanitizer |
-| `linkage.py` | Pass 1 identity extraction, Devanagari-to-Latin transliteration, phonetic folding, namespace-aware MRN parsing, conflict rules, non-transitive clustering |
+| `linkage.py` | Pass 1 identity extraction, Devanagari-to-Latin transliteration (including halant conjuncts), phonetic folding (`-ay`/`-y`), typed-relative FHIR matching, namespace-aware MRN parsing, conflict rules, non-transitive clustering |
 | `privacy.py` | Unified per-patient shift mapping, subject profile aggregation, hierarchical `k`-anonymity lattice + exact 1D Dynamic Programming solver, privacy audit |
+| `tools/live_monitor.py` | Localhost-only unified single-port web server (`127.0.0.1:8765`) serving `frontend/dist/` + CSF/Host/Origin-guarded `/api/*` endpoints for Workflow A (raw batch inspection/execution) and Workflow B |
+| `tools/crypto_store.py` | Authenticated **AES-256-GCM** raw upload staging vault with **HKDF-SHA256** key separation (never reuses `RAKSHA_SECRET`) and automatic ephemeral plaintext wipe on completion/cancel/error |
 | `config/policy.yaml` | Configurable policy parameters (`age_band_years: 5`, `date_shift_max_days: 180`, `min_group_size: 5`) |
 
 ---
@@ -130,19 +132,21 @@ Naive regular-expression redaction fails in clinical settings for four reasons:
 - **Key Custody:** `RAKSHA_SECRET` is read solely from the environment (`os.environ`), kept in process memory as `bytes`, and never printed to stdout/stderr, logs, filenames, `report.json`, or `records.jsonl`.
 - **Input & Output Boundary Isolation:** Input directories are opened strictly read-only. Before reading in Pass 1, symlinks or paths resolving outside `--input` are quarantined (`unsafe_symlink`). Before writing in Pass 2, sanitized paths are canonicalized to reject `.` / `..` / control characters and verified to stay inside `--output/sanitized/`.
 - **Zero Side Channels:** No temporary files are written to `TMPDIR` or `HOME`. Only summary integer counts go to `stdout`. Exception handling converts parser failures into identifier-safe reason codes without reflecting raw record content. Raw linkage anchors are purged from RAM (`del`) before Pass 2 writes outputs.
-- **Offline Execution:** Uses zero external APIs, network libraries, or LLMs (`requirements.txt` contains standard-library comments only).
+- **Offline CLI Execution:** `main.py` uses zero external APIs, network libraries, or LLMs and runs pure-stdlib without installing optional dependencies.
+- **Authenticated Raw Upload Staging Vault (`tools/crypto_store.py`):** When processing uploaded raw datasets via the browser UI (Workflow A), `tools/live_monitor.py` never keeps persistent unencrypted raw directories at rest. Uploaded batches are sealed into `raw_vault.enc` (`0600`) using **AES-256-GCM** with a fresh 16-byte CSPRNG salt, 12-byte nonce, run-scoped AAD, and **HKDF-SHA256** key derivation from an isolated in-RAM secret (strict key separation from `RAKSHA_SECRET`). Plaintext is materialized strictly into a `0700` `.ephemeral_raw` directory during the active `main.py` subprocess (or `validate_run`) and zero-overwritten + unlinked immediately in `finally:` cleanup; corrupted/tampered ciphertexts fail closed (`InvalidTag` -> `VaultIntegrityError`).
+- **Non-Executing `.py` Source Handling:** Python (`.py`) files are treated strictly as untrusted data—parsed via bounded `ast.parse()` / `ast.literal_eval()` (Mode A static literals) and `tokenize` (Mode B comments/docstrings/strings), never `exec`'d, `eval`'d, `importlib`-loaded, or executed.
 
 ---
 
 ## 11. Installation Instructions
 
-Requires **Python 3.10+** (verified on Python `3.14.6`). No third-party runtime packages are needed:
+Requires **Python 3.10+** (verified on Python `3.14.6`). The core CLI pipeline (`main.py`) runs purely on Python standard library; `requirements.txt` installs `cryptography>=42.0.0` for the optional live monitor AES-256-GCM staging vault (`tools/crypto_store.py`):
 
 ```bash
 pip install -r requirements.txt
 ```
 
-*(Creates no external downloads during inference; runs purely offline and CPU-only.)*
+*(CLI inference uses zero external network calls or LLMs and runs offline and CPU-only.)*
 
 ---
 
@@ -167,33 +171,39 @@ python3 ../Secret-Wards-ToolKit/check_submission.py --repo . --run
 
 ## 13. Testing and Results
 
-### Practice Dataset Results (`dev/input`, `RAKSHA_SECRET=practice`)
+### Practice Dataset Results (`dev/input`, `RAKSHA_SECRET=practice`, Post-Final-Edit)
 
 | Check / Metric | Measured Result |
 |---|---|
 | Output Contract (`validate_output.py`) | **`CONTRACT OK`** (200 files: 195 sanitized, 5 quarantined, 824 records) |
-| Personal Data Leaked (`check_dev.py`) | **0.1% (2 / 3,230)** — 0% across all entity types except 2 whole-file substring collisions where row 19 shifted `Reg Date` landed on `30/10/2025` (details in §14) |
+| Personal Data Leaked (`check_dev.py`) | **0.1% (2 / 3,230)** — 0% across all entity types except 2 whole-file substring collisions where row 21 shifted `Reg Date` (`23/02/2026` -> `30/10/2025`) matched another patient's suppressed date (details in §14) |
 | Canaries Leaked | **0 / 4** |
 | Medical Values Kept (`check_dev.py`) | **98.1% (4,763 / 4,855)** — **100.0%** of clinical probes intact; 92 delta equals generalized CSV/TSV `District` fields for `k >= 5` |
-| Patient Linkage (`check_dev.py`) | **Precision `1.00`, Recall `0.92`, F0.5 `0.98`** (`0` false patient merges; `775 / 824` linked) |
-| Distinct Patient Equivalence Classes | **8 classes** (down from 52), **min group size `5`**, **0 groups below `k = 5`** |
+| Patient Linkage (`check_dev.py`) | **Precision `1.00`, Recall `1.00`, F0.5 `1.00`** (`0` false patient merges; `48` distinct linked patients across all 48 truth patients) |
+| Distinct Patient Equivalence Classes | **8 classes** (down from 48), **min group size `5`** (`max 9`), **0 groups below `k = 5`** |
+| Practice Attacker Arena (`A3–A7` estimate on `dev/`) | Mean record re-ID risk reduced `0.1207 -> 0.0070` (`unique_k1: 74 -> 0`); `A5` rare-condition targeted hits `0 / 9`; `A6` naive hash inversions `0 / 48`; `A7` cross-secret PSN overlap `0` |
 | FHIR R4 Bundle Integrity | **19 / 19 Bundles valid**, `0` unresolved references, `0` invalid ISO dates, `0` missing `PSN-` IDs |
-| Runtime & Memory (`report.json`) | **`7.88` seconds**, **`57.3 MB` peak RSS** |
-| Pre-Submit Verification (`check_submission.py`) | Byte-identical determinism across repeat runs; disjoint `PSN-` and shifted dates on alternate secret |
+| Runtime & Memory (`out/report.json`) | **`0.49` seconds**, **`77.1 MB` peak RSS** |
+| Pre-Submit Verification (`check_submission.py --repo . --run`) | **`READY TO SUBMIT`** (`0.6s`, `CONTRACT OK`, byte-identical repeat determinism, disjoint alternate-secret output) |
 
-### Independent Synthetic & Unfamiliar-Format Suites (Post-Final-Edit)
+### Extended Benchmark & Adversarial Test Suites (Post-Final-Edit)
 
-- **Stage 4 Linkage Suite (`test_stage4.py`, 11 / 11 PASS):** Slight name variations, homonym separation, Hindi-English transliteration, shared family phone rejection, DOB conflict rejection, masked Aadhaar collision rejection, cross-format linkage, FHIR Bundle references, ambiguous `null` handling, determinism/secret variation (`P=1.0000`, `R=1.0000`, `F0.5=1.0000`, `B³F1=1.0000`).
-- **Stage 5 Privacy Suite (`test_stage5.py`, 5 / 5 PASS):** Verified identical day offset across 5 formats (`0`-day stay/interval error), distinct `null` fallback shifts, selective generalization keeping dense `k >= 5` cells detailed, `< 5` cohort QI suppression without record loss, and exact length-of-stay preservation across practice `billing/*.csv`.
-- **Stage 6 Security & Unfamiliar Schema Suite (`test_stage6.py`, 2 / 2 PASS):** Verified read-only `--input` preservation, zero files in isolated `TMPDIR`/`HOME`, quarantine of escaping symlinks (`unsafe_symlink`), offline socket block enforcement, unseen clinic headers, unseen Marathi/Devanagari cross-script linkage (`नंदिनी कुलकर्णी` <-> `Nandini Kulkarni`), and Base64 text attachment scrubbing.
+- **500-File Heterogeneous Dataset (`eval_500.py`, 1,296 records):** `489` sanitized, `11` quarantined, **`1.65s`**, **`86.2 MB` peak RSS**, `0 / 1,477` synthetic PII leaked, `1,061 / 1,061` (`100.0%`) synthetic clinical preservation, `0` wrong merges, `47 / 47` FHIR bundles valid, `173` patients in `27` classes (`min = 5`, `ncp = 0.194`).
+- **700-File Heterogeneous Dataset (`eval_700.py --bench`, 700 records):** `700 / 700` sanitized, **`0.74s` median** (`0.827s` wall, `846.8 files/sec`), **`43.2 MB` peak RSS**, **`CONTRACT OK`**, `0 / 4,900` synthetic PII leaked, `2,030 / 2,030` (`100.0%`) clinical kept, `0` wrong merges, `70 / 70` FHIR bundles valid, `100` patients in `16` classes (`min = 5`, `ncp = 0.152`).
+- **Large Single-JSON Benchmarks (`CONTRACT OK`):**
+  - `700`-record JSON (`secret_wards_700_records.json`): **`0.383s` wall**, **`43.2 MB` peak RSS**, `700` patients (`45` classes, `min = 5`, `ncp = 0.013`).
+  - `950`-record JSON (`secret_wards_950_records.json`): **`0.486s` wall**, **`48.9 MB` peak RSS**, `946` distinct patients (`58` classes consolidated from `82`, `min = 5`, `max = 41`, `ncp = 0.021`).
+- **Hidden-Dataset Resilience & Security Suite (`tools/test_hidden_dataset_resilience.py`, 4 / 4 PASS):** Cross-script Devanagari (`आदित्य चौधरी` / `९८११२२३३४४`) + FHIR typed `Patient.contact[]`/`mothers-name` + unfamiliar JSON linking; `Vijay`/`Vijaya` non-collision guard; single-patient multi-panel EHR `loc="doc"` handling; non-executing poison `.py` trap; determinism + alternate-secret unlinkability; AES-256-GCM CSPRNG uniqueness, AAD binding, tamper fail-closed, and `RAKSHA_SECRET` key-separation tests.
+- **Controller & Vault Lifecycle Suite (`tools/test_controller_and_checkpoints.py`, 8 / 8 PASS):** Single-port static + API serving, CSRF/Origin/Host checks, cooperative pause/resume/cancel checkpoints, Workflow A raw `.json`/`.jsonl`/`.py` inspection + completed report rejection, AES-256-GCM vault creation + plaintext wipe + bit-flip tamper `HTTP 500` fail-closed verification.
+- **Frontend Unit & Build Suite (`frontend/tests/reportParser.test.js`, 14 / 14 PASS):** Live schema guards separating Workflow A vs B, `normalizePrivacyAudit` propagation (`k_target`, `before_equivalence_classes`, `max_group_size`, `k_anonymity_satisfied`), and production Vite build.
 
 ---
 
 ## 14. Privacy–Utility Trade-offs
 
-1. **District Broadening vs Small-Cohort Re-identification:** On the 53-patient practice dataset, zero `(age_band, gender, district)` cells naturally hold 5 patients (`before_min_group_size = 1`). Broadening `District` to the learned state/region (`Uttar Pradesh` / `[DISTRICT]`) guarantees `min_group_size = 5` (`groups_below_k = 0`) and defeats population-registry linkage while keeping `100.0%` of clinical fields (`avg_age_interval_years = 33.4`, `patients_retaining_gender_pct = 100.0%`, `normalized_certainty_penalty = 0.339`). On larger datasets with dense districts (`>= 5` patients/cell), our solver freezes those cells early so `District`, `5-yr` age, and shifted `DOB` stay preserved. Note that `check_dev.py` includes the 92 registration CSV/TSV `District` strings inside its `"preserve"` reference list, accounting for `4,763 / 4,855 (98.1%)`.
-2. **Shifted `Reg Date` Collision in Whole-File Substring Check:** In row 19 of `sanjeevani_registration.csv` (`PSN-904BBQ`, empty `DOB`), shifting `Reg Date` uniformly with `RAKSHA_SECRET=practice` landed on `30/10/2025`, matching another patient's suppressed baby DOB string when `check_dev.py` scans the entire file flatly. Every real `DOB` cell is masked, and row-level leaks remain `0`.
-3. **Conservative Linkage Recall:** Requiring corroboration prevents homonym/family merges (`0` wrong merges, `Precision = 1.00`) while leaving ~`8%` of fragmentary/ambiguous records unlinked (`Recall = 0.92`, `F0.5 = 0.98`).
+1. **District Broadening vs Small-Cohort Re-identification:** On the 48-patient practice dataset, zero `(age_band, gender, district)` cells naturally hold 5 patients (`before_min_group_size = 1`). Broadening `District` to the learned state/region (`Uttar Pradesh` / `[DISTRICT]`) guarantees `min_group_size = 5` (`groups_below_k = 0`) and defeats population-registry linkage while keeping `100.0%` of clinical fields (`avg_age_interval_years = 23.5`, `patients_retaining_gender_pct = 100.0%`, `normalized_certainty_penalty = 0.315`). On larger datasets with dense districts (`>= 5` patients/cell), our solver freezes those cells early (`10.0%` district retention on 700-master JSON, `ncp = 0.013`). Note that `check_dev.py` includes 92 registration CSV/TSV `District` strings inside its `"preserve"` reference list, accounting for `4,763 / 4,855 (98.1%)`.
+2. **Shifted `Reg Date` Collision in Whole-File Substring Check:** In row 21 of `sanjeevani_registration.csv` (`PSN-904BBQ`, empty `DOB`), shifting `Reg Date` uniformly with `RAKSHA_SECRET=practice` landed on `30/10/2025`, matching another patient's suppressed baby DOB string when `check_dev.py` scans the entire file flatly. Every real `DOB` cell is masked, and row-level leaks remain `0`.
+3. **Facility Geographic Headers & Sparse Clinical Conditions:** Official medical-preservation rules require keeping hospital names (e.g., `Sanjeevani Multispeciality Hospital, Lucknow`) intact. On extreme rare conditions in small cohorts (`<= 3` patients), suppressing demographic QIs protects demographic distinguishability, while unique clinical diagnoses remain preserved by policy.
 
 ---
 
@@ -201,25 +211,28 @@ python3 ../Secret-Wards-ToolKit/check_submission.py --repo . --run
 
 - **Unseen Non-Indic Scripts & Rare Abbreviations:** Detection and transliteration cover English, Hinglish, and Devanagari; clinical notes in other regional Indian scripts (e.g., Tamil, Bengali, Telugu) fall back to structured/digit rules unless labeled in Latin/Devanagari.
 - **Zero-Shot Unlabeled Narrative Names:** Completely unlabeled person names appearing inside unstructured prose with no title, honorific, relation cue, or structured name metadata can still evade rule-based NER without large statistical models.
+- **Executable Python Logic:** Uploaded `.py` scripts are statically inspected via `ast` and `tokenize` and are **never executed**; scripts that compute patient records dynamically in loops/functions require exporting static JSON/JSONL first.
 - **Aggregate / Non-Text Binary Inputs:** Unsupported formats (`.pdf`, `.jpg`, `.xml`, binary attachments) are safely quarantined rather than OCR-processed.
 - **Clinical Narrative Quasi-Identifiers:** Rare procedures or clinical syndromes kept verbatim (`100%` utility preservation) alongside generalized age/gender bands remain a theoretical background-knowledge risk in very small populations, as `privacy.py` enforces `k = 5` specifically over demographic quasi-identifiers (`age`, `gender`, `geography`, `DOB`).
 
 ---
 
-## 16. Interactive Frontend Dashboard (`frontend/`)
+## 16. Interactive Unified Dashboard & Local Monitor (`tools/live_monitor.py` + `frontend/`)
 
-An optional, standalone **React 18 + Vite + Tailwind CSS + Recharts + Framer Motion** audit dashboard lives under `frontend/` for visualizing de-identification reports interactively without coupling any browser/Node dependency to the Python submission CLI.
+A unified single-origin **Python HTTP Controller + React 18 / Vite / Tailwind CSS / Recharts** web application runs locally at `http://127.0.0.1:8765/` while keeping the official offline CLI (`main.py`) 100% standalone with zero browser/Node dependency.
 
-- **Linux-Compatible & Offline Ready:** Uses `base: './'`, `HashRouter`, local CSS font stacks (zero external Google Fonts/CDNs), and browser-side parsing.
-- **9 Interactive Views:** Landing Home, 13-KPI Main Dashboard, Privacy Analytics (Pie/Bar/Multi-Run Line charts), 10-Stage Interactive Pipeline, Cross-Hospital Linkage Visualizer, k-Anonymity Explorer, FHIR R4 Bundle Graph, Local `report.json` & `records.jsonl` File Importer (`#/import`), and 18-Technology Explainer.
+- **Single-Port Origin & Two Clean Workflows:**
+  - **Workflow A (Upload & De-Identify Raw Data):** Accepts `.json`, `.jsonl`, `.py`, `.txt`, `.csv`, `.tsv` files or custom field mappings, inspects schema/record counts without executing `.py`, seals staged uploads with **AES-256-GCM + HKDF-SHA256**, runs `main.py`, wipes ephemeral plaintext on completion, and dynamically hydrates all dashboard views.
+  - **Workflow B (Completed Results Import):** Validates and loads completed `raksha-report/1` (`report.json`, `records.jsonl`, `progress.json`) bundles; rejects raw datasets with direct navigation to Workflow A.
+- **11 Interactive Views & Linux Ready:** Landing Home, Live Execution Control, 13-KPI Main Dashboard, Privacy Analytics, 10-Stage Interactive Pipeline, Cross-Hospital Linkage Visualizer, `k`-Anonymity Explorer, FHIR R4 Bundle Graph, Raw/Completed Import Center (`#/import`), Live Benchmark Monitor, and 18-Technology Explainer. Using `HashRouter` and local CSS font stacks (zero external CDNs).
 - **Guides:** See [frontend/README.md](frontend/README.md), [docs/FRONTEND_GUIDE.md](docs/FRONTEND_GUIDE.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and [docs/LINUX_SETUP.md](docs/LINUX_SETUP.md).
 
 ```bash
-# Quick start on Ubuntu / Linux (completely separate from CLI evaluation)
-cd frontend
-npm install
-npm test
-npm run dev      # Dev server: http://127.0.0.1:5173
-npm run build    # Static bundle -> frontend/dist/
-npm run preview  # Preview static bundle: http://127.0.0.1:4173
+# 1) Start unified localhost web app + API controller (http://127.0.0.1:8765/)
+python3 tools/live_monitor.py --port 8765
+
+# 2) Run automated frontend + controller + hidden-resilience tests
+cd frontend && npm ci && npm test && npm run build && cd ..
+python3 tools/test_controller_and_checkpoints.py
+python3 tools/test_hidden_dataset_resilience.py
 ```

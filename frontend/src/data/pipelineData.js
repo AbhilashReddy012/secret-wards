@@ -14,7 +14,7 @@ export const PIPELINE_STAGES = [
     outputShape: 'Sorted stream of validated supported files plus explicit quarantine records in report.json.',
     algorithms: ['Symlink boundary validation', 'Deterministic lexical sort', 'Non-destructive read-only traversal'],
     securityGuarantees: 'Never alters --input files, blocks directory traversal (.. / absolute paths), and keeps zero temp files inside TMPDIR or HOME.',
-    verifiedTests: 'test_stage6.py + check_submission.py input-tree SHA-256 check (195 sanitized, 5 quarantined).'
+    verifiedTests: 'test_stage6.py + check_submission.py input-tree SHA-256 check (historical reference: 195 sanitized, 5 quarantined).'
   },
   {
     id: 'filename-sanitization',
@@ -98,8 +98,8 @@ export const PIPELINE_STAGES = [
     processingLogic: 'Builds exact patient-level demographics, protects dense k >= 5 strata automatically, progressively climbs geographic hierarchy (Tehsil -> District -> State -> Suppressed), merges adjacent age intervals using a dynamic-programming / Mondrian-inspired 1D age partitioner (_optimal_1d_age_dp), and falls back to safe QI suppression on tiny < 5 cohorts without deleting records.',
     outputShape: 'Generalized per-patient QI policy (age, gender, district, tehsil) and live privacy_audit metrics.',
     algorithms: ['Hierarchical geographic generalization', 'Optimal 1D DP / Mondrian interval partitioning', 'Normalized Certainty Penalty (NCP) minimization'],
-    securityGuarantees: 'Achieves min_group_size = 5, groups_below_k = 0, clinical_fields_preserved_pct = 100.0% on benchmark.',
-    verifiedTests: 'test_stage5.py + privacy_audit verification (8 classes, min_group_size = 5).'
+    securityGuarantees: 'Enforces min_group_size = 5, groups_below_k = 0, clinical_fields_preserved_pct = 100.0% dynamically.',
+    verifiedTests: 'test_stage5.py + runtime privacy_audit verification (historical 200-file reference: 8 classes, min_group_size = 5).'
   },
   {
     id: 'crypto-date-shift',
@@ -166,7 +166,7 @@ export const PIPELINE_STAGES = [
     processingLogic: 'Maps original FHIR patient references (Patient/..., urn:uuid:...) consistently to deterministic cluster pseudonyms (Patient/PSN-...), scrubs embedded Patient.text.div narratives without breaking JSON structure, writes records.jsonl sorted cleanly without exposing quarantined entries, and emits report.json (raksha-report/1).',
     outputShape: 'Exact output/{sanitized/, report.json, records.jsonl} contract verified ready for automated evaluation.',
     algorithms: ['Deterministic reference graph remapping', 'Strict NDJSON contract emission', 'Quarantine-filtered index writing'],
-    securityGuarantees: 'Verified 19 / 19 FHIR Bundles with 0 unresolved references and byte-identical CONTRACT OK repeatability.',
+    securityGuarantees: 'Verified across FHIR R4 test bundles with 0 unresolved references and byte-identical CONTRACT OK repeatability.',
     verifiedTests: 'validate_output.py CONTRACT OK + check_submission.py 3-run reproducibility check.'
   }
 ];

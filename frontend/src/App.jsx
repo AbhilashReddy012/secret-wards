@@ -12,6 +12,8 @@ import KAnonymityPage from './pages/KAnonymityPage';
 import FhirPage from './pages/FhirPage';
 import ImportViewerPage from './pages/ImportViewerPage';
 import TechExplainerPage from './pages/TechExplainerPage';
+import BenchmarkMonitorPage from './pages/BenchmarkMonitorPage';
+import ExecutionControlPage from './pages/ExecutionControlPage';
 
 function AnimatedRoutes() {
   const location = useLocation();
@@ -27,6 +29,7 @@ function AnimatedRoutes() {
       >
         <Routes location={location}>
           <Route path="/" element={<LandingPage />} />
+          <Route path="/control" element={<ExecutionControlPage />} />
           <Route path="/dashboard" element={<DashboardPage />} />
           <Route path="/analytics" element={<AnalyticsPage />} />
           <Route path="/pipeline" element={<PipelinePage />} />
@@ -35,6 +38,7 @@ function AnimatedRoutes() {
           <Route path="/fhir" element={<FhirPage />} />
           <Route path="/import" element={<ImportViewerPage />} />
           <Route path="/technologies" element={<TechExplainerPage />} />
+          <Route path="/benchmark" element={<BenchmarkMonitorPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </motion.div>

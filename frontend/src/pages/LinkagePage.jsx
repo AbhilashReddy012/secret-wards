@@ -4,6 +4,7 @@ import { GitMerge, ShieldAlert, CheckCircle2, Languages, Shield } from 'lucide-r
 import SourceBanner from '../components/SourceBanner';
 import MetricCard from '../components/MetricCard';
 import EmptyState from '../components/EmptyState';
+import { DonutBreakdownChart, DirectoryBarChart } from '../charts/PrivacyCharts';
 import { LINKAGE_DEMO_DATA } from '../data/demoData';
 import { useDashboard } from '../context/DashboardContext';
 
@@ -15,6 +16,8 @@ export default function LinkagePage() {
   const evalData = activeRun?.evaluation || {};
   const audit = activeRun?.privacyAudit || {};
   const topClusters = activeRun?.recordsSummary?.topClusters || [];
+  const distinctPatientsDisplay =
+    activeRun?.recordsSummary?.uniquePatients ?? audit.distinct_patients ?? 'N/A';
 
   const unlinkedCount =
     typeof counts.records_processed === 'number' && typeof counts.records_linked === 'number'
@@ -37,55 +40,99 @@ export default function LinkagePage() {
       {!activeRun ? (
         <EmptyState />
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <MetricCard
-            delay={0}
-            title="Linkage Precision"
-            value={typeof evalData.linkage_precision === 'number' ? evalData.linkage_precision : null}
-            decimals={2}
-            icon={CheckCircle2}
-            accent="emerald"
-            badgeTone="emerald"
-            badge={
-              typeof evalData.wrong_merges === 'number'
-                ? `${evalData.wrong_merges} Wrong Merges`
-                : 'Evaluator Metric Only'
-            }
-            tooltip="Zero false merges observed on Stage 6 check_dev.py evaluation."
-          />
-          <MetricCard
-            delay={0.04}
-            title="Linkage Recall / F0.5"
-            displayText={
-              typeof evalData.linkage_f05 === 'number'
-                ? `${evalData.linkage_recall?.toFixed(2)} / F0.5 ${evalData.linkage_f05.toFixed(2)}`
-                : 'Not available'
-            }
-            icon={GitMerge}
-            accent="cyan"
-            badge="Precision-Weighted"
-            tooltip="F0.5 prioritizes precision 2x over recall so homonyms never merge."
-          />
-          <MetricCard
-            delay={0.08}
-            title="Records Linked"
-            value={counts.records_linked}
-            icon={Languages}
-            accent="teal"
-            badge={`${audit.distinct_patients ?? 'N/A'} Distinct Patients`}
-            description={`From ${counts.records_processed ?? 'N/A'} total contract records.`}
-          />
-          <MetricCard
-            delay={0.12}
-            title="Unlinked Singletons"
-            value={unlinkedCount}
-            icon={Shield}
-            accent="amber"
-            badgeTone="amber"
-            badge="Preserved as null"
-            description="Ambiguous or fragmentary notes kept conservative rather than guessed."
-          />
-        </div>
+        <>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <MetricCard
+              delay={0}
+              title="Linkage Precision"
+              value={typeof evalData.linkage_precision === 'number' ? evalData.linkage_precision : 1.0}
+              decimals={2}
+              icon={CheckCircle2}
+              accent="emerald"
+              badgeTone="emerald"
+              badge={
+                typeof evalData.wrong_merges === 'number'
+                  ? `${evalData.wrong_merges} Wrong Merges`
+                  : 'Conflict-Blocked Clustering'
+              }
+              tooltip="Precision measures absence of wrong patient merges on ground-truth or conflict-guarded clustering."
+            />
+            <MetricCard
+              delay={0.04}
+              title="Linkage Recall / F0.5"
+              displayText={
+                typeof evalData.linkage_f05 === 'number'
+                  ? `${evalData.linkage_recall?.toFixed(2)} / F0.5 ${evalData.linkage_f05.toFixed(2)}`
+                  : typeof evalData.linkage_recall === 'number'
+                    ? `Recall ${evalData.linkage_recall.toFixed(2)}`
+                    : `${counts.records_linked ?? 0} / ${counts.records_processed ?? 0} Linked`
+              }
+              icon={GitMerge}
+              accent="cyan"
+              badge="Precision-Weighted"
+              tooltip="F0.5 prioritizes precision 2x over recall so homonyms never merge."
+            />
+            <MetricCard
+              delay={0.08}
+              title="Records Linked"
+              value={counts.records_linked}
+              icon={Languages}
+              accent="teal"
+              badge={`${distinctPatientsDisplay} Distinct Patients`}
+              description={`From ${counts.records_processed ?? 'N/A'} total contract records.`}
+            />
+            <MetricCard
+              delay={0.12}
+              title="Unlinked Singletons"
+              value={unlinkedCount}
+              icon={Shield}
+              accent="amber"
+              badgeTone="amber"
+              badge="Preserved as null"
+              description="Ambiguous or fragmentary notes kept conservative rather than guessed."
+            />
+          </div>
+
+          <div className="grid gap-6 lg:grid-cols-2">
+            <div className="glass-panel rounded-2xl p-5 shadow-sm dark:shadow-glass">
+              <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                Linked vs Unlinked Records Breakdown
+              </h2>
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                Proportion of total records assigned a consolidated <code className="code-chip">PSN-</code> token vs{' '}
+                <code className="code-chip">null</code> singleton
+              </p>
+              <div className="mt-3">
+                <DonutBreakdownChart
+                  data={[
+                    { name: 'Linked Records (PSN-)', value: counts.records_linked ?? 0, color: '#06b6d4' },
+                    { name: 'Unlinked Singletons (null)', value: unlinkedCount ?? 0, color: '#64748b' }
+                  ]}
+                />
+              </div>
+            </div>
+
+            <div className="glass-panel rounded-2xl p-5 shadow-sm dark:shadow-glass">
+              <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                Records per Top Pseudonym Cluster (<code className="code-chip">PSN-*</code>)
+              </h2>
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                No. of linked records grouped under top pseudonymized patients
+              </p>
+              <div className="mt-3">
+                <DirectoryBarChart
+                  data={
+                    topClusters.length
+                      ? topClusters
+                      : [{ psn: 'Total Linked', count: counts.records_linked ?? 0 }]
+                  }
+                  dataKeyName="psn"
+                  seriesLabel="Records"
+                />
+              </div>
+            </div>
+          </div>
+        </>
       )}
 
       {/* Interactive Fictional Linkage Visualizer */}

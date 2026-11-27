@@ -1,6 +1,7 @@
-# The starter uses only the Python standard library.
-# Add what you need, for example:
+# Core CLI (main.py and privacy/linkage modules) uses only the Python standard library.
+# Optional runtime dependency for authenticated AES-256-GCM encrypted raw upload staging in tools/crypto_store.py:
+cryptography>=42.0.0
+# Optional fuzzy/transliteration helpers (pure-stdlib fallbacks built in):
 # rapidfuzz
 # jellyfish
 # indic-transliteration
-# cryptography

@@ -4,6 +4,7 @@ import { FileCode2, Link2, CheckCircle2, ArrowRight, FileCheck } from 'lucide-re
 import SourceBanner from '../components/SourceBanner';
 import MetricCard from '../components/MetricCard';
 import EmptyState from '../components/EmptyState';
+import { DonutBreakdownChart } from '../charts/PrivacyCharts';
 import { FHIR_BUNDLE_DEMO } from '../data/demoData';
 import { useDashboard } from '../context/DashboardContext';
 
@@ -11,8 +12,15 @@ export default function FhirPage() {
   const { activeRun } = useDashboard();
   const [selectedNode, setSelectedNode] = useState(FHIR_BUNDLE_DEMO.nodes[1].resourceType);
 
+  const counts = activeRun?.counts || {};
   const evalData = activeRun?.evaluation || {};
-  const isBenchmark = activeRun?.sourceKind === 'verified-benchmark';
+  const hasRefCount = typeof evalData.fhir_unresolved_references === 'number';
+  const totalRecords = Math.max(
+    counts.records_processed ?? 0,
+    activeRun?.ingestionSummary?.data_entities_detected ?? 0
+  );
+  const fhirRecCount = activeRun?.recordsSummary?.fhirRecordCount ?? evalData.fhir_bundles ?? 0;
+  const nonFhirRecCount = Math.max(0, totalRecords - fhirRecCount);
   const activeNodeObj =
     FHIR_BUNDLE_DEMO.nodes.find((n) => n.resourceType === selectedNode) || FHIR_BUNDLE_DEMO.nodes[0];
 
@@ -32,40 +40,65 @@ export default function FhirPage() {
       {!activeRun ? (
         <EmptyState />
       ) : (
-        <div className="grid gap-4 sm:grid-cols-3">
-          <MetricCard
-            delay={0}
-            title="FHIR Bundles Processed"
-            value={evalData.fhir_bundles}
-            icon={FileCode2}
-            accent="cyan"
-            badge="sanitized/fhir/"
-            description="Count derived from sanitized FHIR outputs (or verified Stage 6 baseline)."
-          />
-          <MetricCard
-            delay={0.04}
-            title="Unresolved References"
-            value={evalData.fhir_unresolved_references}
-            icon={Link2}
-            accent="emerald"
-            badgeTone={isBenchmark ? 'emerald' : 'slate'}
-            badge={isBenchmark ? '0 Dangling Pointers' : 'Post-Run Validator Only'}
-            description={
-              isBenchmark
-                ? 'All subject/encounter/patient references match Patient/PSN- entries cleanly.'
-                : 'report.json does not parse full FHIR graph validation; run offline bundle validator to verify 0 unresolved refs.'
-            }
-          />
-          <MetricCard
-            delay={0.08}
-            title="FHIR Record Entries"
-            value={activeRun?.recordsSummary?.fhirRecordCount ?? evalData.fhir_bundles}
-            icon={FileCheck}
-            accent="teal"
-            badge="Linked to PSN-"
-            description="Entries mapped cleanly in records.jsonl."
-          />
-        </div>
+        <>
+          <div className="grid gap-4 sm:grid-cols-3">
+            <MetricCard
+              delay={0}
+              title="FHIR Bundles Processed"
+              value={evalData.fhir_bundles ?? activeRun?.aggregates?.fhirFileCount}
+              icon={FileCode2}
+              accent="cyan"
+              badge="sanitized/fhir/"
+              description={`Derived dynamically from ${activeRun.label} sanitized FHIR outputs.`}
+            />
+            <MetricCard
+              delay={0.04}
+              title="Unresolved References"
+              value={evalData.fhir_unresolved_references}
+              icon={Link2}
+              accent="emerald"
+              badgeTone={hasRefCount && evalData.fhir_unresolved_references === 0 ? 'emerald' : 'slate'}
+              badge={
+                hasRefCount && evalData.fhir_unresolved_references === 0
+                  ? '0 Dangling Pointers'
+                  : hasRefCount
+                    ? 'Check Validator Output'
+                    : 'Post-Run Validator Only'
+              }
+              description={
+                hasRefCount
+                  ? 'All subject/encounter/patient references match remapped Patient/PSN- entries cleanly.'
+                  : 'report.json does not parse full FHIR graph validation; run Validation on this run to verify unresolved refs.'
+              }
+            />
+            <MetricCard
+              delay={0.08}
+              title="FHIR Record Entries"
+              value={fhirRecCount}
+              icon={FileCheck}
+              accent="teal"
+              badge="Linked to PSN-"
+              description="Entries mapped cleanly in records.jsonl."
+            />
+          </div>
+
+          <div className="glass-panel rounded-2xl p-5 shadow-sm dark:shadow-glass">
+            <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+              FHIR vs Non-FHIR Record Coverage
+            </h2>
+            <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+              No. of structured FHIR record entries compared against other clinical records in the active run
+            </p>
+            <div className="mt-3 max-w-xl">
+              <DonutBreakdownChart
+                data={[
+                  { name: 'FHIR Records', value: fhirRecCount, color: '#06b6d4' },
+                  { name: 'Non-FHIR Clinical Records', value: nonFhirRecCount, color: '#10b981' }
+                ]}
+              />
+            </div>
+          </div>
+        </>
       )}
 
       {/* Interactive FHIR Reference Diagram */}

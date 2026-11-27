@@ -4,6 +4,7 @@ import { Lock, ArrowRight, CalendarClock, Layers, HeartPulse, ShieldCheck } from
 import SourceBanner from '../components/SourceBanner';
 import MetricCard from '../components/MetricCard';
 import EmptyState from '../components/EmptyState';
+import { DonutBreakdownChart, DirectoryBarChart } from '../charts/PrivacyCharts';
 import { K_ANONYMITY_DEMO_ROWS } from '../data/demoData';
 import { useDashboard } from '../context/DashboardContext';
 
@@ -11,8 +12,15 @@ export default function KAnonymityPage() {
   const { activeRun } = useDashboard();
   const [showAfter, setShowAfter] = useState(true);
 
+  const counts = activeRun?.counts || {};
   const audit = activeRun?.privacyAudit || {};
   const tradeoff = audit?.tradeoff || {};
+  const effectiveRecords = Math.max(
+    counts.records_processed ?? 0,
+    activeRun?.ingestionSummary?.data_entities_detected ?? 0
+  );
+  const generalizedRecords = counts.records_generalized ?? audit.records_generalized ?? 0;
+  const unmodifiedClinicalRecords = Math.max(0, effectiveRecords - generalizedRecords);
 
   return (
     <div className="space-y-6 pb-8">
@@ -30,68 +38,111 @@ export default function KAnonymityPage() {
       {!activeRun ? (
         <EmptyState />
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <MetricCard
-            delay={0}
-            title="Before Generalization"
-            displayText={
-              typeof audit.before_equivalence_classes === 'number'
-                ? `${audit.before_equivalence_classes} classes (min=${audit.before_min_group_size})`
-                : 'Not available'
-            }
-            icon={Layers}
-            accent="rose"
-            badgeTone="rose"
-            badge={
-              typeof audit.before_groups_below_k === 'number'
-                ? `${audit.before_groups_below_k} Below k=${audit.k_target ?? 5}`
-                : 'Not available'
-            }
-            description="Raw equivalence classes before geographic and age interval merging."
-          />
-          <MetricCard
-            delay={0.04}
-            title="After k-Anonymity"
-            displayText={
-              typeof audit.equivalence_classes === 'number'
-                ? `${audit.equivalence_classes} classes (min=${audit.min_group_size})`
-                : 'Not available'
-            }
-            icon={Lock}
-            accent="emerald"
-            badgeTone={audit.k_anonymity_satisfied ? 'emerald' : 'amber'}
-            badge={
-              audit.k_anonymity_satisfied === true
-                ? '0 Groups Below k'
-                : audit.groups_below_k !== null && audit.groups_below_k !== undefined
-                  ? `${audit.groups_below_k} Below k`
+        <>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <MetricCard
+              delay={0}
+              title="Before Generalization"
+              displayText={
+                typeof audit.before_equivalence_classes === 'number'
+                  ? `${audit.before_equivalence_classes} classes (min=${audit.before_min_group_size})`
                   : 'Not available'
-            }
-            description={`Max class size: ${audit.max_group_size ?? 'N/A'} distinct patients.`}
-          />
-          <MetricCard
-            delay={0.08}
-            title="Certainty Penalty (NCP)"
-            value={tradeoff.normalized_certainty_penalty}
-            decimals={3}
-            icon={ShieldCheck}
-            accent="cyan"
-            badge={`${tradeoff.avg_age_interval_years ?? 'N/A'} yr avg age span`}
-            description={`Gender retained: ${tradeoff.patients_retaining_gender_pct ?? 'N/A'}% of patients.`}
-          />
-          <MetricCard
-            delay={0.12}
-            title="Clinical Utility Preserved"
-            value={tradeoff.clinical_fields_preserved_pct}
-            decimals={1}
-            suffix="%"
-            icon={HeartPulse}
-            accent="teal"
-            badgeTone="teal"
-            badge={`QI Spans Suppressed: ${audit.suppressed_qi_count ?? 'N/A'}`}
-            description="Diagnoses, medications, dosages, and vitals never suppressed for k."
-          />
-        </div>
+              }
+              icon={Layers}
+              accent="rose"
+              badgeTone="rose"
+              badge={
+                typeof audit.before_groups_below_k === 'number'
+                  ? `${audit.before_groups_below_k} Below k=${audit.k_target ?? 5}`
+                  : 'Not available'
+              }
+              description="Raw equivalence classes before geographic and age interval merging."
+            />
+            <MetricCard
+              delay={0.04}
+              title="After k-Anonymity"
+              displayText={
+                typeof audit.equivalence_classes === 'number'
+                  ? `${audit.equivalence_classes} classes (min=${audit.min_group_size})`
+                  : 'Not available'
+              }
+              icon={Lock}
+              accent="emerald"
+              badgeTone={audit.k_anonymity_satisfied ? 'emerald' : 'amber'}
+              badge={
+                audit.k_anonymity_satisfied === true
+                  ? '0 Groups Below k'
+                  : audit.groups_below_k !== null && audit.groups_below_k !== undefined
+                    ? `${audit.groups_below_k} Below k`
+                    : 'Not available'
+              }
+              description={`Max class size: ${audit.max_group_size ?? 'N/A'} distinct patients.`}
+            />
+            <MetricCard
+              delay={0.08}
+              title="Certainty Penalty (NCP)"
+              value={tradeoff.normalized_certainty_penalty}
+              decimals={3}
+              icon={ShieldCheck}
+              accent="cyan"
+              badge={`${tradeoff.avg_age_interval_years ?? 'N/A'} yr avg age span`}
+              description={`Gender retained: ${tradeoff.patients_retaining_gender_pct ?? 'N/A'}% of patients.`}
+            />
+            <MetricCard
+              delay={0.12}
+              title="Clinical Utility Preserved"
+              value={tradeoff.clinical_fields_preserved_pct}
+              decimals={1}
+              suffix="%"
+              icon={HeartPulse}
+              accent="teal"
+              badgeTone="teal"
+              badge={`QI Spans Suppressed: ${audit.suppressed_qi_count ?? 'N/A'}`}
+              description="Diagnoses, medications, dosages, and vitals never suppressed for k."
+            />
+          </div>
+
+          <div className="grid gap-6 lg:grid-cols-2">
+            <div className="glass-panel rounded-2xl p-5 shadow-sm dark:shadow-glass">
+              <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                Record-Level Generalization Breakdown
+              </h2>
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                Share of total records with widened quasi-identifiers vs unmodified clinical records
+              </p>
+              <div className="mt-3">
+                <DonutBreakdownChart
+                  data={[
+                    { name: 'QI Generalized Records', value: generalizedRecords, color: '#8b5cf6' },
+                    { name: 'Direct Clinical Retained', value: unmodifiedClinicalRecords, color: '#14b8a6' },
+                    { name: 'Records Suppressed', value: counts.records_suppressed ?? 0, color: '#f43f5e' }
+                  ]}
+                />
+              </div>
+            </div>
+
+            <div className="glass-panel rounded-2xl p-5 shadow-sm dark:shadow-glass">
+              <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                Records Protected vs Equivalence Merging
+              </h2>
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                Record-level counts across linkage, QI widening, and suppression
+              </p>
+              <div className="mt-3">
+                <DirectoryBarChart
+                  data={[
+                    { stage: 'Total Records', count: effectiveRecords },
+                    { stage: 'QI Widened', count: audit.qi_widened_records ?? generalizedRecords },
+                    { stage: 'Clinical Intact', count: Math.max(0, effectiveRecords - (counts.records_suppressed ?? 0)) },
+                    { stage: 'Suppressed', count: counts.records_suppressed ?? 0 }
+                  ]}
+                  dataKeyName="stage"
+                  seriesLabel="Records"
+                />
+              </div>
+            </div>
+          </div>
+        </>
       )}
 
       {/* Mechanisms Grid */}

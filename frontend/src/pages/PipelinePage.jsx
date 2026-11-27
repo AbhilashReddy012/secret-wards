@@ -3,28 +3,65 @@ import { motion } from 'framer-motion';
 import { ArrowRight, Code2, ShieldCheck, CheckCircle2, Sparkles } from 'lucide-react';
 import { PIPELINE_STAGES } from '../data/pipelineData';
 import Modal from '../components/Modal';
+import { useDashboard } from '../context/DashboardContext';
+
+const STAGE_MAPPING = {
+  1: 'scanning',
+  2: 'scanning',
+  3: 'pass1_evidence',
+  4: 'pass1_evidence',
+  5: 'clustering',
+  6: 'clustering',
+  7: 'pass2_sanitize',
+  8: 'pass2_sanitize',
+  9: 'pass2_sanitize',
+  10: 'writing_outputs'
+};
 
 export default function PipelinePage() {
+  const { activeRun, liveExecution } = useDashboard();
   const [selectedId, setSelectedId] = useState(PIPELINE_STAGES[0].id);
   const [modalOpen, setModalOpen] = useState(false);
 
   const selected = PIPELINE_STAGES.find((s) => s.id === selectedId) || PIPELINE_STAGES[0];
+  const liveProg = liveExecution?.progress || null;
+  const runStages = liveProg?.stages || null;
+  const runState = liveExecution?.state || (activeRun ? 'COMPLETED' : 'IDLE');
 
   return (
     <div className="space-y-6 pb-8">
-      <div>
-        <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-          10-Stage Deterministic Pipeline Architecture
-        </h1>
-        <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-          Click any stage below to inspect exact Python modules, function symbols, inputs, outputs, and security guarantees.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+            10-Stage Deterministic Pipeline Architecture
+          </h1>
+          <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+            Click any stage below to inspect Python modules, function symbols, and real runtime stage progress.
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 px-4 py-2.5 text-xs">
+          <div className="font-bold text-slate-900 dark:text-white">
+            Runtime Overlay: <span className="font-mono text-cyan-700 dark:text-cyan-300">{runState}</span>
+          </div>
+          <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+            {activeRun
+              ? `${activeRun.label} • ${activeRun.counts?.files_sanitized ?? 0}/${activeRun.counts?.files_total ?? 0} sanitized • ${activeRun.timing?.seconds ?? '—'}s`
+              : 'No active execution selected'}
+          </div>
+        </div>
       </div>
 
       {/* Interactive 10-Node Flow Diagram */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         {PIPELINE_STAGES.map((stage) => {
           const isSelected = stage.id === selected.id;
+          const mappedKey = STAGE_MAPPING[stage.order];
+          const liveInfo = runStages ? runStages[mappedKey] : null;
+          const liveStatus =
+            runState === 'COMPLETED' && activeRun
+              ? 'completed'
+              : liveInfo?.status || (activeRun ? 'completed' : 'idle');
           return (
             <motion.button
               key={stage.id}
@@ -43,8 +80,18 @@ export default function PipelinePage() {
                 <span className="rounded-md bg-cyan-500/15 px-2 py-0.5 font-mono text-[11px] font-bold text-cyan-700 dark:text-cyan-300">
                   Stage {String(stage.order).padStart(2, '0')}
                 </span>
-                <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
-                  {stage.stageTag}
+                <span
+                  className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                    liveStatus === 'running'
+                      ? 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300'
+                      : liveStatus === 'paused'
+                        ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                        : liveStatus === 'completed'
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-slate-200/70 dark:bg-slate-800 text-slate-500'
+                  }`}
+                >
+                  {liveStatus}
                 </span>
               </div>
 

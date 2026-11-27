@@ -13,11 +13,13 @@ Standard-library only, deterministic, offline, and in-memory:
 from __future__ import annotations
 
 import datetime as dt
+import json
 import re
 import unicodedata
-from collections import defaultdict
+from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
+from functools import lru_cache
 
 from freetext_pii import (
     _AGE_LABEL_RE,
@@ -34,6 +36,7 @@ from freetext_pii import (
     _ID_LABEL_RE,
     _INLINE_AGE_SEX_RE,
     _INLINE_REL_RE,
+    _INTL_PHONE_RE,
     _LABELED_PHONE_RE,
     _MRN_LABEL_RE,
     _MRN_RE,
@@ -75,16 +78,20 @@ _DEVA_MATRAS = {
 _DEVA_MODIFIERS = {"ं": "n", "ँ": "n", "ः": "h"}
 _HALANT = "्"
 _NUKTA = "़"
+_DEVA_CHUNK_RE = re.compile(r"[\u0900-\u097F]+|[^\u0900-\u097F]+")
+_REL_NAME_PREFIX_RE = re.compile(r"^(?:[SDWC]/[Oo])\b\.?\s*", re.IGNORECASE)
+_NON_ALPHA_RE = re.compile(r"[^a-zA-Z]+")
 
 
+@lru_cache(maxsize=512)
 def devanagari_to_latin(text: str) -> str:
     """Transliterate Devanagari text to approximate Latin phonetic spelling."""
-    if not any("\u0900" <= ch <= "\u097f" for ch in text):
+    if text.isascii() or not any("\u0900" <= ch <= "\u097f" for ch in text):
         return text
 
     out: list[str] = []
     # Split into Devanagari vs non-Devanagari chunks so word boundaries work cleanly
-    for chunk in re.findall(r"[\u0900-\u097F]+|[^\u0900-\u097F]+", text):
+    for chunk in _DEVA_CHUNK_RE.findall(text):
         if not ("\u0900" <= chunk[0] <= "\u097f"):
             out.append(chunk)
             continue
@@ -111,8 +118,12 @@ def devanagari_to_latin(text: str) -> str:
                     out.append(_DEVA_MATRAS[nxt])
                     i += 2
                     continue
-                # Word-final consonant drops inherent schwa in Hindi; pre-anusvara/modifier keeps schwa
-                if i + 1 < n:
+                # Word-final consonant drops inherent schwa in Hindi; final conjunct ligatures (त्य/र्य/न्द/न्द्र) keep trailing 'a'
+                if i + 1 < n or (
+                    i >= 2
+                    and units[i - 1] == _HALANT
+                    and u in ("य", "र", "व", "ल", "न", "ण", "द", "ध", "थ", "ष")
+                ):
                     out.append("a")
                 i += 1
             elif u in _DEVA_INDEP_VOWELS:
@@ -145,24 +156,31 @@ _NAME_STOPWORDS = frozenset({
 _MOHD_ALIASES = frozenset({"md", "mohd", "muhammad", "mohammad", "mohammed", "mohamad", "muhammed"})
 
 
-def normalize_name_tokens(raw_name: str) -> list[str]:
+@lru_cache(maxsize=2048)
+def _normalize_name_tokens_cached(raw_name: str) -> tuple[str, ...]:
     """Normalize Latin or Devanagari person/place name into canonical Latin lowercase tokens."""
     shadow, _, _ = build_detection_shadow(raw_name)
     latin = devanagari_to_latin(shadow)
     latin = unicodedata.normalize("NFKD", latin)
     latin = "".join(ch for ch in latin if not unicodedata.combining(ch))
-    latin = re.sub(r"^(?:[SDWC]/[Oo])\b\.?\s*", "", latin, flags=re.IGNORECASE)
+    latin = _REL_NAME_PREFIX_RE.sub("", latin)
     tokens: list[str] = []
-    for tok in re.split(r"[^a-zA-Z]+", latin):
+    for tok in _NON_ALPHA_RE.split(latin):
         t = tok.casefold()
         if not t or t in _NAME_STOPWORDS:
             continue
         if t in _MOHD_ALIASES:
             t = "mohammad"
         tokens.append(t)
-    return tokens
+    return tuple(tokens)
 
 
+def normalize_name_tokens(raw_name: str) -> list[str]:
+    """Normalize Latin or Devanagari person/place name into canonical Latin lowercase tokens."""
+    return list(_normalize_name_tokens_cached(raw_name))
+
+
+@lru_cache(maxsize=2048)
 def phonetic_fold(token: str) -> str:
     """Fold common Indian-English / Hinglish spelling variations to a phonetic form."""
     t = token.casefold()
@@ -174,6 +192,12 @@ def phonetic_fold(token: str) -> str:
         ("aa", "a"), ("ai", "e"), ("ei", "e"), ("ey", "e"), ("au", "o"),
     ):
         t = t.replace(src, dst)
+    # Normalize trailing -ay/-y transliteration endings (Vijay/Vijai, Chaudhary/Chaudhari, Tiwary/Tiwari)
+    if len(t) >= 4:
+        if t.endswith("ay"):
+            t = t[:-2] + "e"
+        elif t.endswith("y"):
+            t = t[:-1] + "i"
     # Collapse repeated chars
     collapsed = []
     for ch in t:
@@ -182,15 +206,19 @@ def phonetic_fold(token: str) -> str:
     return "".join(collapsed)
 
 
+_VOWEL_CHARS = frozenset("aeiou")
+
+
+@lru_cache(maxsize=2048)
 def consonant_skeleton(token: str) -> str:
     """Keep leading char + consonants of phonetic_fold for cross-script/vowel tolerance."""
     pf = phonetic_fold(token)
     if not pf:
         return ""
-    vowels = set("aeiou")
-    return pf[0] + "".join(ch for ch in pf[1:] if ch not in vowels)
+    return pf[0] + "".join(ch for ch in pf[1:] if ch not in _VOWEL_CHARS)
 
 
+@lru_cache(maxsize=4096)
 def tokens_similar(t1: str, t2: str) -> bool:
     """Return True if two normalized name tokens represent the same name/variant."""
     if t1 == t2:
@@ -211,10 +239,8 @@ def compare_name_sets(names_a: list[str], names_b: list[str]) -> str:
 
     Returns one of: 'NONE', 'EXACT', 'STRONG', 'FIRST_ONLY', 'CONFLICT'.
     """
-    toks_a = [normalize_name_tokens(n) for n in names_a]
-    toks_b = [normalize_name_tokens(n) for n in names_b]
-    toks_a = [t for t in toks_a if t]
-    toks_b = [t for t in toks_b if t]
+    toks_a = [t for t in (_normalize_name_tokens_cached(n) for n in names_a) if t]
+    toks_b = [t for t in (_normalize_name_tokens_cached(n) for n in names_b) if t]
     if not toks_a or not toks_b:
         return "NONE"
 
@@ -223,7 +249,7 @@ def compare_name_sets(names_a: list[str], names_b: list[str]) -> str:
 
     for ta in toks_a:
         for tb in toks_b:
-            res = _compare_two_token_lists(ta, tb)
+            res = _compare_two_token_lists_cached(ta, tb)
             if rank[res] > rank[best]:
                 best = res
                 if best == "EXACT":
@@ -231,7 +257,8 @@ def compare_name_sets(names_a: list[str], names_b: list[str]) -> str:
     return best
 
 
-def _compare_two_token_lists(ta: list[str], tb: list[str]) -> str:
+@lru_cache(maxsize=8192)
+def _compare_two_token_lists_cached(ta: tuple[str, ...], tb: tuple[str, ...]) -> str:
     if sorted(ta) == sorted(tb):
         return "EXACT"
 
@@ -281,6 +308,20 @@ def _compare_two_token_lists(ta: list[str], tb: list[str]) -> str:
     return "CONFLICT"
 
 
+def _compare_two_token_lists(ta: list[str] | tuple[str, ...], tb: list[str] | tuple[str, ...]) -> str:
+    return _compare_two_token_lists_cached(tuple(ta), tuple(tb))
+
+
+def clear_linkage_caches() -> None:
+    """Release Pass 1 identity/name LRU caches cleanly before Pass 2 sanitization."""
+    devanagari_to_latin.cache_clear()
+    _normalize_name_tokens_cached.cache_clear()
+    phonetic_fold.cache_clear()
+    consonant_skeleton.cache_clear()
+    tokens_similar.cache_clear()
+    _compare_two_token_lists_cached.cache_clear()
+
+
 # --------------------------------------------------------------------------- Identifier & Evidence Model
 _HOSP_NAMESPACE_RE = re.compile(
     r"^(?:(SNJ)|(JJH)|(DHH)(?:-?IPD)?|(UHID)|(ADM)|(IPD)|(IP))[-/]?(.*)$",
@@ -324,27 +365,31 @@ def parse_namespaced_mrn(raw_id: str, default_hospital: str = "") -> tuple[str, 
 
 
 def normalize_phone(raw: str) -> str | None:
-    """Return 10-digit Indian mobile number or None if invalid/masked."""
+    """Return normalized Indian or E.164 phone string, rejecting masked/trivial placeholders."""
     shadow, _, _ = build_detection_shadow(str(raw))
     if "x" in shadow.casefold() or "*" in shadow:
         return None
     digits = re.sub(r"\D", "", shadow)
+    if len(set(digits)) <= 1:
+        return None
     if len(digits) == 12 and digits.startswith("91"):
         digits = digits[2:]
     elif len(digits) == 11 and digits.startswith("0"):
         digits = digits[1:]
     if len(digits) == 10 and digits[0] in "6789":
         return digits
+    if str(raw).strip().startswith("+") and 10 <= len(digits) <= 15:
+        return f"intl:{digits}"
     return None
 
 
 def normalize_aadhaar(raw: object) -> str | None:
-    """Return 12-digit full Aadhaar string or None if masked/invalid."""
+    """Return 12-digit valid non-placeholder Aadhaar string or None if masked/dummy."""
     shadow, _, _ = build_detection_shadow(str(raw))
     if "x" in shadow.casefold() or "*" in shadow:
         return None
     digits = re.sub(r"\D", "", shadow)
-    if len(digits) == 12:
+    if len(digits) == 12 and len(set(digits)) > 1 and digits[0] >= "2" and digits not in ("123456789012", "012345678901"):
         return digits
     return None
 
@@ -362,9 +407,9 @@ def normalize_abha(raw: object) -> str | None:
 
 def normalize_gender(raw: str) -> str | None:
     s = raw.strip().casefold()
-    if s in ("m", "male", "पुरुष", "purush"):
+    if s in ("m", "male", "पु", "पुरुष", "purush"):
         return "M"
-    if s in ("f", "female", "महिला", "mahila", "स्त्री"):
+    if s in ("f", "female", "म", "महिला", "mahila", "स्त्री"):
         return "F"
     if s in ("o", "other", "अन्य"):
         return "O"
@@ -437,6 +482,19 @@ def _conflicting_village(a: RecordEvidence, b: RecordEvidence) -> bool:
     return not _compatible_village(a, b)
 
 
+def _canonical_rel_roles(rel_types: set[str]) -> set[str]:
+    out: set[str] = set()
+    for r in rel_types:
+        rl = r.casefold()
+        if rl in ("s/o", "d/o", "father"):
+            out.add("father")
+        elif rl in ("w/o", "spouse"):
+            out.add("spouse")
+        else:
+            out.add(rl)
+    return out
+
+
 def _compatible_relative(a: RecordEvidence, b: RecordEvidence) -> bool:
     if not a.relative_names or not b.relative_names:
         return False
@@ -445,7 +503,8 @@ def _compatible_relative(a: RecordEvidence, b: RecordEvidence) -> bool:
         return True
     if cmp_rel == "FIRST_ONLY":
         # If both specify incompatible relation types (e.g., D/o vs W/o), not a relative match
-        if a.relation_types and b.relation_types and not (a.relation_types & b.relation_types):
+        ra, rb = _canonical_rel_roles(a.relation_types), _canonical_rel_roles(b.relation_types)
+        if ra and rb and not (ra & rb):
             return False
         return True
     return False
@@ -454,9 +513,11 @@ def _compatible_relative(a: RecordEvidence, b: RecordEvidence) -> bool:
 def _conflicting_relative(a: RecordEvidence, b: RecordEvidence) -> bool:
     if not a.relative_names or not b.relative_names:
         return False
-    # If relation types differ (e.g., D/o father vs W/o husband), differing relative names aren't a contradiction
-    if a.relation_types and b.relation_types and not (a.relation_types & b.relation_types):
+    # If relation types differ (e.g., D/o father vs W/o husband vs Mother extension), differing relative names aren't a contradiction
+    ra, rb = _canonical_rel_roles(a.relation_types), _canonical_rel_roles(b.relation_types)
+    if ra and rb and not (ra & rb):
         return False
+    # Typed relative names might coexist alongside another relative in the same list (e.g., Father + Mother on FHIR Patient)
     return compare_name_sets(a.relative_names, b.relative_names) == "CONFLICT"
 
 
@@ -977,7 +1038,7 @@ def extract_csv_evidences(
                 pm = _EXT_PIN_RE.search(val)
                 if pm:
                     ev.pins.add(pm.group(1))
-            elif nh in ("gender", "sex", "ling"):
+            elif role == "GENDER" or nh in ("gender", "sex", "ling", "लिंग"):
                 g = normalize_gender(val)
                 if g:
                     ev.genders.add(g)
@@ -989,11 +1050,11 @@ def extract_csv_evidences(
                         ev.genders.add("M")
                     else:
                         ev.genders.add("F")
-            elif nh in ("tehsil", "tahsil"):
+            elif role == "TEHSIL" or nh in ("tehsil", "tahsil", "तहसील"):
                 ev.tehsils.append(val)
-            elif nh in ("district", "jila", "zila"):
+            elif role == "DISTRICT" or nh in ("district", "jila", "zila", "जिला"):
                 ev.districts.append(val)
-            elif nh in ("state", "rajya"):
+            elif role == "STATE" or nh in ("state", "rajya", "राज्य"):
                 ev.states.append(val)
 
         if first_name_parts or last_name_parts:
@@ -1098,6 +1159,8 @@ def _extract_freetext_clues_into(ev: RecordEvidence, text: str, prefer_mdy: bool
         _add_id_by_role(ev, "PHONE", m.group(1), ev.hospital)
     for m in _PHONE_RE.finditer(shadow):
         _add_id_by_role(ev, "PHONE", m.group(0), ev.hospital)
+    for m in _INTL_PHONE_RE.finditer(shadow):
+        _add_id_by_role(ev, "PHONE", m.group(0), ev.hospital)
 
     # Ages & gender
     for m in _AGE_LABEL_RE.finditer(shadow):
@@ -1142,8 +1205,13 @@ def _extract_freetext_clues_into(ev: RecordEvidence, text: str, prefer_mdy: bool
 
 def extract_text_evidence(text: str, rel: str) -> RecordEvidence:
     """Extract RecordEvidence for a .txt clinical document."""
+    has_patient_header = bool(
+        _PATIENT_LABEL_RE.search(text)
+        or _MRN_LABEL_RE.search(text)
+        or _DOB_LABEL_RE.search(text)
+    )
     is_non_patient = (
-        rel.startswith("clean/")
+        (rel.startswith("clean/") and not has_patient_header)
         or rel == "misc/README_export.txt"
         or "visitor_log" in rel
         or "corrupt_bytes" in rel
@@ -1198,7 +1266,16 @@ def _extract_from_json_record(ev: RecordEvidence, node, normalize_fn, classify_f
 
         if parent == "extension" and isinstance(node.get("valueString"), str):
             url = str(node.get("url", "")).casefold()
-            if any(k in url for k in ("mother", "father", "relative", "spouse", "guardian")):
+            if "mother" in url:
+                ev.relation_types.add("mother")
+                _add_relative_str(ev, node["valueString"])
+            elif "father" in url:
+                ev.relation_types.add("father")
+                _add_relative_str(ev, node["valueString"])
+            elif any(k in url for k in ("spouse", "husband", "wife")):
+                ev.relation_types.add("w/o")
+                _add_relative_str(ev, node["valueString"])
+            elif any(k in url for k in ("relative", "guardian")):
                 _add_relative_str(ev, node["valueString"])
             return
 
@@ -1259,8 +1336,10 @@ def _extract_from_json_record(ev: RecordEvidence, node, normalize_fn, classify_f
                     r_txt = str(r_item.get("text", "")).casefold()
                     if r_txt in ("husband", "wife", "spouse"):
                         ev.relation_types.add("w/o")
-                    elif r_txt in ("father", "mother"):
-                        ev.relation_types.add("s/o" if "M" in ev.genders else "d/o")
+                    elif r_txt in ("father", "pita"):
+                        ev.relation_types.add("father")
+                    elif r_txt in ("mother", "mata"):
+                        ev.relation_types.add("mother")
             rel_txt = node["name"].get("text")
             if isinstance(rel_txt, str):
                 _add_relative_str(ev, rel_txt)
@@ -1273,15 +1352,18 @@ def _extract_from_json_record(ev: RecordEvidence, node, normalize_fn, classify_f
                 continue
             role = classify_fn(k, path, rt)
             if role in ("GENDER", "TEHSIL", "DISTRICT", "STATE") or role == "MEDICAL_PRESERVE":
-                if kn in ("gender", "sex", "ling") and isinstance(v, str):
-                    g = normalize_gender(v)
-                    if g:
-                        ev.genders.add(g)
-                elif kn in ("tehsil", "tahsil") and isinstance(v, str) and v.strip():
-                    ev.tehsils.append(v.strip())
-                elif kn in ("district", "jila", "zila") and isinstance(v, str) and v.strip():
-                    ev.districts.append(v.strip())
-                elif kn in ("state", "rajya") and isinstance(v, str) and v.strip() and rt_norm != "organization":
+                if role == "GENDER" or kn in ("gender", "sex", "ling", "लिंग"):
+                    if isinstance(v, str):
+                        g = normalize_gender(v)
+                        if g:
+                            ev.genders.add(g)
+                elif role == "TEHSIL" or kn in ("tehsil", "tahsil", "तहसील"):
+                    if isinstance(v, str) and v.strip():
+                        ev.tehsils.append(v.strip())
+                elif role == "DISTRICT" or kn in ("district", "jila", "zila", "जिला"):
+                    if isinstance(v, str) and v.strip():
+                        ev.districts.append(v.strip())
+                elif (role == "STATE" or kn in ("state", "rajya", "राज्य")) and isinstance(v, str) and v.strip() and rt_norm != "organization":
                     ev.states.append(v.strip())
                 elif kn == "relation" and isinstance(v, str):
                     rl = v.strip().casefold()
@@ -1292,7 +1374,7 @@ def _extract_from_json_record(ev: RecordEvidence, node, normalize_fn, classify_f
                 ev.patient_names.append(v.strip())
             elif role == "RELATIVE_NAME" and isinstance(v, str) and v.strip():
                 _add_relative_str(ev, v)
-            elif role in ("MRN", "PHONE", "EMAIL", "AADHAAR", "ABHA", "PAN", "INSURANCE_ID"):
+            elif not isinstance(v, (dict, list)) and role in ("MRN", "PHONE", "EMAIL", "AADHAAR", "ABHA", "PAN", "INSURANCE_ID"):
                 _add_id_by_role(ev, role, v, ev.hospital)
             elif role == "DOB" and isinstance(v, str):
                 d = _parse_date_strict(v)
@@ -1307,40 +1389,139 @@ def _extract_from_json_record(ev: RecordEvidence, node, normalize_fn, classify_f
                 pm = _EXT_PIN_RE.search(str(v))
                 if pm:
                     ev.pins.add(pm.group(1))
-            elif kn in ("notes", "remarks") and isinstance(v, str):
-                _extract_freetext_clues_into(ev, v)
-            elif kn == "address note" and isinstance(v, str):
+            elif kn in ("notes", "remarks", "clinical note", "discharge summary", "note text", "chief complaint", "address note") and isinstance(v, str):
                 _extract_freetext_clues_into(ev, v)
             elif isinstance(v, (dict, list)):
                 _extract_from_json_record(ev, v, normalize_fn, classify_fn, new_path, rt)
-            elif isinstance(v, str) and is_probable_base64_field(k, v, parent):
-                try:
-                    clean_base64_payload(v, "", clean_text_fn=lambda s: (_extract_freetext_clues_into(ev, s) or s))
-                except ValueError:
-                    pass
+            elif isinstance(v, str):
+                if is_probable_base64_field(k, v, parent):
+                    try:
+                        clean_base64_payload(v, "", clean_text_fn=lambda s: (_extract_freetext_clues_into(ev, s) or s))
+                    except ValueError:
+                        pass
+                elif role is None and len(v) <= 8192 and ("@" in v or any(ch.isdigit() for ch in v)):
+                    _extract_freetext_clues_into(ev, v)
 
     elif isinstance(node, list):
         for item in node:
             _extract_from_json_record(ev, item, normalize_fn, classify_fn, path, resource_type)
 
 
+_NON_RECORD_LIST_KEYS = frozenset({
+    "entry", "name", "identifier", "telecom", "address", "extension", "coding",
+    "qualification", "line", "given", "contact", "relationship", "component",
+    "interpretation", "category", "note", "medications", "allergies", "prescriptions",
+    "panels", "diagnoses", "vitals", "observations", "tests", "orders", "sections",
+    "problems", "procedures",
+})
+_RECORD_CONTAINER_HINTS = frozenset({
+    "records", "patients", "visits", "results", "tickets", "entries", "items",
+    "rows", "data", "documents", "cases", "encounters", "bundles", "dataset",
+})
+_ITEM_PATIENT_HINT_KEYS = frozenset({
+    "patient", "patient_name", "patientname", "patient_ref", "uhid", "mrn",
+    "phone", "mobile", "aadhaar", "abha", "dob", "age", "age_sex", "email",
+})
+
+
+def _escape_json_pointer(seg: str) -> str:
+    return seg.replace("~", "~0").replace("/", "~1")
+
+
+def discover_json_records(data) -> tuple[str, str, list[tuple[str, tuple[str, ...], object]], set[tuple[str, ...]]]:
+    """Adapt arbitrary valid JSON (arrays, flat/nested envelopes, FHIR Bundles, single objects).
+
+    Returns (mode, schema_kind, record_specs, container_paths) where:
+      - mode: 'doc' | 'array_records' | 'dict_records'
+      - record_specs: list of (loc, tuple_path_to_container, item_obj)
+      - container_paths: set of tuple paths whose list elements are individual patient records
+    """
+    if isinstance(data, list):
+        if data and any(isinstance(x, dict) for x in data):
+            specs = [(f"/{i}", (), item) for i, item in enumerate(data) if isinstance(item, dict)]
+            return "array_records", "top_level_array", specs, {()}
+        return "doc", "array_doc", [("doc", (), data)], set()
+
+    if not isinstance(data, dict):
+        return "doc", "scalar_doc", [("doc", (), data)], set()
+
+    if data.get("resourceType") == "Bundle":
+        return "doc", "fhir_bundle", [("doc", (), data)], set()
+
+    has_top_patient = isinstance(data.get("patient"), dict)
+    top_list_keys = [
+        (k, v) for k, v in data.items()
+        if isinstance(v, list) and v and all(isinstance(x, dict) for x in v)
+        and (
+            k.casefold() not in _NON_RECORD_LIST_KEYS
+            or (
+                not has_top_patient
+                and any(any(str(ik).casefold() in _ITEM_PATIENT_HINT_KEYS for ik in item.keys()) for item in v[:3])
+            )
+        )
+    ]
+    if top_list_keys:
+        specs: list[tuple[str, tuple[str, ...], object]] = []
+        containers: set[tuple[str, ...]] = set()
+        for k, v in top_list_keys:
+            pk = _escape_json_pointer(k)
+            containers.add((k,))
+            for i, item in enumerate(v):
+                specs.append((f"/{pk}/{i}", (k,), item))
+        schema_tag = str(data.get("schema") or f"envelope:{','.join(k for k, _ in top_list_keys[:3])}")
+        return "dict_records", schema_tag, specs, containers
+
+    # Bounded BFS for nested container envelopes like {"metadata": {...}, "payload": {"patients": [...]}}
+    queue: deque[tuple[dict, tuple[str, ...]]] = deque()
+    for k, v in data.items():
+        if isinstance(v, dict) and k.casefold() not in _NON_RECORD_LIST_KEYS:
+            queue.append((v, (k,)))
+    inspected = 0
+    while queue and inspected < 64:
+        cur, path = queue.popleft()
+        inspected += 1
+        if len(path) > 3:
+            continue
+        nested_hits: list[tuple[str, list[dict]]] = []
+        for k, v in cur.items():
+            kl = k.casefold()
+            if isinstance(v, list) and v and all(isinstance(x, dict) for x in v):
+                if kl in _RECORD_CONTAINER_HINTS or (kl not in _NON_RECORD_LIST_KEYS and len(v) >= 2):
+                    nested_hits.append((k, v))
+            elif isinstance(v, dict) and kl not in _NON_RECORD_LIST_KEYS:
+                queue.append((v, path + (k,)))
+        if nested_hits:
+            specs = []
+            containers = set()
+            for k, v in nested_hits:
+                cpath = path + (k,)
+                containers.add(cpath)
+                prefix = "/".join(_escape_json_pointer(seg) for seg in cpath)
+                for i, item in enumerate(v):
+                    specs.append((f"/{prefix}/{i}", cpath, item))
+            return "dict_records", f"nested:{'.'.join(next(iter(containers)))}", specs, containers
+
+    return "doc", "single_object", [("doc", (), data)], set()
+
+
 def extract_json_evidences(data, rel: str, normalize_fn, classify_fn) -> list[RecordEvidence]:
     """Extract RecordEvidence objects matching the exact locators generated by process_json()."""
-    if not isinstance(data, dict):
+    if not isinstance(data, (dict, list)):
         return [RecordEvidence(rel=rel, loc="doc", kind="json", is_non_patient=True)]
 
     hosp_hint = ""
     state_hint = ""
-    if isinstance(data.get("_export_meta"), dict):
-        hosp_hint = infer_hospital_slug(str(data["_export_meta"].get("hospital", "")))
-        if isinstance(data["_export_meta"].get("state"), str):
-            state_hint = data["_export_meta"]["state"].strip()
-    elif isinstance(data.get("facility"), dict):
-        hosp_hint = infer_hospital_slug(str(data["facility"].get("name", "")))
-        if isinstance(data["facility"].get("state"), str):
-            state_hint = data["facility"]["state"].strip()
-    elif isinstance(data.get("lab"), str):
-        hosp_hint = infer_hospital_slug(data["lab"])
+    if isinstance(data, dict):
+        if isinstance(data.get("_export_meta"), dict):
+            hosp_hint = infer_hospital_slug(str(data["_export_meta"].get("hospital", "")))
+            if isinstance(data["_export_meta"].get("state"), str):
+                state_hint = data["_export_meta"]["state"].strip()
+        elif isinstance(data.get("facility"), dict):
+            hosp_hint = infer_hospital_slug(str(data["facility"].get("name", "")))
+            if isinstance(data["facility"].get("state"), str):
+                state_hint = data["facility"]["state"].strip()
+        elif isinstance(data.get("lab"), str):
+            hosp_hint = infer_hospital_slug(data["lab"])
     if not hosp_hint:
         hosp_hint = infer_hospital_slug(rel)
 
@@ -1351,12 +1532,11 @@ def extract_json_evidences(data, rel: str, normalize_fn, classify_fn) -> list[Re
         or "helpdesk_tickets" in rel
     )
 
-    is_fhir = data.get("resourceType") == "Bundle"
-    is_doc = is_fhir or not any(
-        isinstance(v, list) and v and all(isinstance(x, dict) for x in v) for v in data.values()
-    )
-
-    if is_doc:
+    mode, _schema_kind, specs, _containers = discover_json_records(data)
+    if mode == "doc":
+        is_fhir = isinstance(data, dict) and data.get("resourceType") == "Bundle"
+        if isinstance(data, list) and not any(isinstance(x, dict) for x in data):
+            is_non_patient_file = True
         ev = RecordEvidence(
             rel=rel,
             loc="doc",
@@ -1369,30 +1549,49 @@ def extract_json_evidences(data, rel: str, normalize_fn, classify_fn) -> list[Re
             _extract_from_json_record(ev, data, normalize_fn, classify_fn)
         return [ev]
 
-    # List-of-records JSON (opd visits, dhh patients, bulk_lab_export results, or lab/report_*.json panels)
     evidences: list[RecordEvidence] = []
-    # For single-report JSON like lab/report_00005.json (top-level "patient" dict + "panels" list),
-    # record-level patient info sits at top level alongside /panels/0!
-    has_top_patient = isinstance(data.get("patient"), dict)
+    has_top_patient = isinstance(data, dict) and isinstance(data.get("patient"), dict)
+    for loc, cpath, item in specs:
+        item_is_fhir = isinstance(item, dict) and item.get("resourceType") == "Bundle"
+        item_hosp = hosp_hint
+        if isinstance(item, dict) and not item_hosp:
+            for hk in ("hospital_name", "hospital", "facility"):
+                hv = item.get(hk)
+                if isinstance(hv, str) and hv.strip():
+                    item_hosp = infer_hospital_slug(hv)
+                    break
+        ev = RecordEvidence(
+            rel=rel,
+            loc=loc,
+            kind="fhir" if item_is_fhir else "json",
+            hospital=item_hosp or hosp_hint,
+            states=[state_hint] if state_hint else [],
+            is_non_patient=is_non_patient_file,
+        )
+        if not is_non_patient_file:
+            if has_top_patient and cpath == ("panels",):
+                _extract_from_json_record(ev, {kk: vv for kk, vv in data.items() if kk != "panels"}, normalize_fn, classify_fn)
+            else:
+                _extract_from_json_record(ev, item, normalize_fn, classify_fn, path=cpath)
+        evidences.append(ev)
+    return evidences
 
-    for k, v in data.items():
-        if isinstance(v, list) and v and all(isinstance(x, dict) for x in v):
-            pointer_key = k.replace("~", "~0").replace("/", "~1")
-            for i, item in enumerate(v):
-                loc = f"/{pointer_key}/{i}"
-                ev = RecordEvidence(
-                    rel=rel,
-                    loc=loc,
-                    kind="json",
-                    hospital=hosp_hint,
-                    states=[state_hint] if state_hint else [],
-                    is_non_patient=is_non_patient_file,
-                )
-                if not is_non_patient_file:
-                    if has_top_patient and k == "panels":
-                        _extract_from_json_record(ev, {kk: vv for kk, vv in data.items() if kk != "panels"}, normalize_fn, classify_fn)
-                    else:
-                        _extract_from_json_record(ev, item, normalize_fn, classify_fn, path=(k,))
-                evidences.append(ev)
+
+def extract_jsonl_evidences(lines_with_objs: list[tuple[int, object]], rel: str, normalize_fn, classify_fn) -> list[RecordEvidence]:
+    """Extract per-line RecordEvidence entries from parsed JSONL objects (zero raw PII logged)."""
+    hosp_hint = infer_hospital_slug(rel)
+    evidences: list[RecordEvidence] = []
+    for row_idx, obj in lines_with_objs:
+        is_fhir = isinstance(obj, dict) and obj.get("resourceType") == "Bundle"
+        ev = RecordEvidence(
+            rel=rel,
+            loc=f"row:{row_idx}",
+            kind="fhir" if is_fhir else "jsonl",
+            hospital=hosp_hint,
+            is_non_patient=not isinstance(obj, (dict, list)),
+        )
+        if isinstance(obj, (dict, list)):
+            _extract_from_json_record(ev, obj, normalize_fn, classify_fn)
+        evidences.append(ev)
     return evidences
 

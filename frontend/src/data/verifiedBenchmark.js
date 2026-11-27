@@ -94,6 +94,24 @@ export const VERIFIED_BENCHMARK_SNAPSHOT = {
       { extension: '.csv', count: 16 },
       { extension: '.tsv', count: 1 }
     ],
+    directoryRecordsDistribution: [
+      { directory: 'lab', count: 454 },
+      { directory: 'opd', count: 102 },
+      { directory: 'registration', count: 93 },
+      { directory: 'prescriptions', count: 47 },
+      { directory: 'clean', count: 34 },
+      { directory: 'discharge', count: 26 },
+      { directory: 'billing', count: 22 },
+      { directory: 'fhir', count: 19 },
+      { directory: 'misc', count: 16 },
+      { directory: 'notes', count: 11 }
+    ],
+    extensionRecordsDistribution: [
+      { extension: '.csv', count: 396 },
+      { extension: '.json', count: 297 },
+      { extension: '.txt', count: 101 },
+      { extension: '.tsv', count: 30 }
+    ],
     fhirFileCount: 19
   },
   files: [],

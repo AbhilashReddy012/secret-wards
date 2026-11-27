@@ -13,7 +13,9 @@ import {
   YAxis,
   CartesianGrid,
   LineChart,
-  Line
+  Line,
+  AreaChart,
+  Area
 } from 'recharts';
 import { useDashboard } from '../context/DashboardContext';
 
@@ -130,14 +132,14 @@ export function BaselineComparisonBarChart({ data, height = 305 }) {
   );
 }
 
-export function DirectoryBarChart({ data, height = 285 }) {
+export function DirectoryBarChart({ data, dataKeyName = 'directory', seriesLabel = 'Sanitized Files', height = 285 }) {
   const { tickFill, gridStroke, tooltipStyle, legendClass, isDark } = useChartTheme();
   const reduceMotion = useReducedMotion();
 
   if (!data?.length) {
     return (
       <div className="flex h-52 items-center justify-center rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400">
-        Directory breakdown requires files[] output paths inside report.json.
+        Breakdown unavailable for the active dataset.
       </div>
     );
   }
@@ -148,11 +150,11 @@ export function DirectoryBarChart({ data, height = 285 }) {
         <BarChart data={data} margin={{ top: 10, right: 16, left: -12, bottom: 24 }}>
           <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
           <XAxis
-            dataKey="directory"
+            dataKey={dataKeyName}
             tick={{ fill: tickFill, fontSize: 11 }}
             interval={0}
-            angle={-22}
-            textAnchor="end"
+            angle={data.length > 4 ? -22 : 0}
+            textAnchor={data.length > 4 ? 'end' : 'middle'}
             height={54}
           />
           <YAxis tick={{ fill: tickFill, fontSize: 11 }} />
@@ -164,7 +166,7 @@ export function DirectoryBarChart({ data, height = 285 }) {
           />
           <Bar
             dataKey="count"
-            name="Sanitized Files"
+            name={seriesLabel}
             fill={isDark ? '#22d3ee' : '#0284c7'}
             radius={[6, 6, 0, 0]}
             isAnimationActive={!reduceMotion}
@@ -194,8 +196,8 @@ export function RunHistoryLineChart({ runs, mode = 'volume', height = 280 }) {
             <>
               <Line
                 type="monotone"
-                dataKey="filesSanitized"
-                name="Files Sanitized"
+                dataKey="recordsProcessed"
+                name="Records / Entities Processed"
                 stroke={isDark ? '#34d399' : '#059669'}
                 strokeWidth={2.5}
                 dot={{ r: 4 }}
@@ -243,6 +245,204 @@ export function RunHistoryLineChart({ runs, mode = 'volume', height = 280 }) {
             </>
           )}
         </LineChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+export function InputOutputBarChart({ data, height = 270 }) {
+  const { tickFill, gridStroke, tooltipStyle, legendClass, isDark } = useChartTheme();
+  const reduceMotion = useReducedMotion();
+  if (!data?.length) return null;
+
+  return (
+    <div style={{ width: '100%', height }}>
+      <ResponsiveContainer>
+        <BarChart data={data} margin={{ top: 10, right: 16, left: -6, bottom: 20 }}>
+          <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+          <XAxis dataKey="stage" tick={{ fill: tickFill, fontSize: 11 }} />
+          <YAxis tick={{ fill: tickFill, fontSize: 11 }} />
+          <Tooltip contentStyle={tooltipStyle} />
+          <Legend formatter={(value) => <span className={legendClass}>{value}</span>} />
+          <Bar
+            dataKey="inputCount"
+            name="Input Corpus"
+            fill={isDark ? '#38bdf8' : '#0284c7'}
+            radius={[6, 6, 0, 0]}
+            isAnimationActive={!reduceMotion}
+          />
+          <Bar
+            dataKey="outputCount"
+            name="Processed / Output"
+            fill={isDark ? '#34d399' : '#059669'}
+            radius={[6, 6, 0, 0]}
+            isAnimationActive={!reduceMotion}
+          />
+        </BarChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+export function RuntimeScalingBarChart({ data, height = 270 }) {
+  const { tickFill, gridStroke, tooltipStyle, legendClass, isDark } = useChartTheme();
+  const reduceMotion = useReducedMotion();
+  if (!data?.length) {
+    return (
+      <div className="flex h-52 items-center justify-center rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400">
+        Runtime comparison appears when baseline/optimized telemetry or 2+ imported runs exist.
+      </div>
+    );
+  }
+
+  const hasBaseline = data.some((d) => typeof d.baselineSec === 'number');
+
+  return (
+    <div style={{ width: '100%', height }}>
+      <ResponsiveContainer>
+        <BarChart data={data} margin={{ top: 10, right: 16, left: -6, bottom: 16 }}>
+          <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+          <XAxis dataKey="dataset" tick={{ fill: tickFill, fontSize: 11 }} />
+          <YAxis tick={{ fill: tickFill, fontSize: 11 }} unit="s" />
+          <Tooltip contentStyle={tooltipStyle} />
+          <Legend formatter={(value) => <span className={legendClass}>{value}</span>} />
+          {hasBaseline && (
+            <Bar
+              dataKey="baselineSec"
+              name="Baseline Wall (s)"
+              fill={isDark ? '#fb7185' : '#e11d48'}
+              radius={[6, 6, 0, 0]}
+              isAnimationActive={!reduceMotion}
+            />
+          )}
+          <Bar
+            dataKey="optimizedSec"
+            name={hasBaseline ? 'Optimized Wall (s)' : 'Run Wall (s)'}
+            fill={isDark ? '#34d399' : '#059669'}
+            radius={[6, 6, 0, 0]}
+            isAnimationActive={!reduceMotion}
+          />
+        </BarChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+export function LiveProgressLineChart({ history, height = 270 }) {
+  const { tickFill, gridStroke, tooltipStyle, legendClass, isDark } = useChartTheme();
+  const reduceMotion = useReducedMotion();
+  if (!history?.length) {
+    return (
+      <div className="flex h-56 items-center justify-center rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400">
+        No live progress history loaded yet. Poll local monitor or import progress.json.
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ width: '100%', height }}>
+      <ResponsiveContainer>
+        <LineChart data={history} margin={{ top: 10, right: 16, left: -6, bottom: 8 }}>
+          <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+          <XAxis dataKey="t" tick={{ fill: tickFill, fontSize: 11 }} unit="s" />
+          <YAxis tick={{ fill: tickFill, fontSize: 11 }} />
+          <Tooltip contentStyle={tooltipStyle} />
+          <Legend formatter={(value) => <span className={legendClass}>{value}</span>} />
+          <Line
+            type="monotone"
+            dataKey="records_processed"
+            name="Records / Entities Indexed"
+            stroke={isDark ? '#34d399' : '#059669'}
+            strokeWidth={2.5}
+            dot={{ r: 3 }}
+            isAnimationActive={!reduceMotion}
+          />
+        </LineChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+export function IssueSeverityBarChart({ data, height = 270 }) {
+  const { tickFill, gridStroke, tooltipStyle, legendClass, isDark } = useChartTheme();
+  const reduceMotion = useReducedMotion();
+  if (!data?.length) {
+    return (
+      <div className="flex h-52 items-center justify-center rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400">
+        No issue or quarantine severity data in active dataset.
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ width: '100%', height }}>
+      <ResponsiveContainer>
+        <BarChart data={data} margin={{ top: 10, right: 16, left: -6, bottom: 20 }}>
+          <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+          <XAxis dataKey="severity" tick={{ fill: tickFill, fontSize: 11 }} />
+          <YAxis tick={{ fill: tickFill, fontSize: 11 }} />
+          <Tooltip contentStyle={tooltipStyle} />
+          <Legend formatter={(value) => <span className={legendClass}>{value}</span>} />
+          <Bar
+            dataKey="before"
+            name="Before Fix"
+            fill={isDark ? '#f59e0b' : '#d97706'}
+            radius={[6, 6, 0, 0]}
+            isAnimationActive={!reduceMotion}
+          />
+          <Bar
+            dataKey="after"
+            name="After Fix"
+            fill={isDark ? '#10b981' : '#059669'}
+            radius={[6, 6, 0, 0]}
+            isAnimationActive={!reduceMotion}
+          />
+        </BarChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+export function ThroughputMemoryChart({ history, height = 270 }) {
+  const { tickFill, gridStroke, tooltipStyle, legendClass, isDark } = useChartTheme();
+  const reduceMotion = useReducedMotion();
+  if (!history?.length) {
+    return (
+      <div className="flex h-56 items-center justify-center rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400">
+        Throughput and RSS timeline appears once progress snapshots are captured.
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ width: '100%', height }}>
+      <ResponsiveContainer>
+        <AreaChart data={history} margin={{ top: 10, right: 16, left: -6, bottom: 8 }}>
+          <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+          <XAxis dataKey="t" tick={{ fill: tickFill, fontSize: 11 }} unit="s" />
+          <YAxis tick={{ fill: tickFill, fontSize: 11 }} />
+          <Tooltip contentStyle={tooltipStyle} />
+          <Legend formatter={(value) => <span className={legendClass}>{value}</span>} />
+          <Area
+            type="monotone"
+            dataKey="records_per_sec"
+            name="Throughput (records/s)"
+            stroke={isDark ? '#22d3ee' : '#0284c7'}
+            fill={isDark ? 'rgba(34,211,238,0.18)' : 'rgba(2,132,199,0.15)'}
+            strokeWidth={2}
+            connectNulls={false}
+            isAnimationActive={!reduceMotion}
+          />
+          <Area
+            type="monotone"
+            dataKey="peak_rss_mb"
+            name="Peak RSS (MB)"
+            stroke={isDark ? '#a78bfa' : '#7c3aed'}
+            fill={isDark ? 'rgba(167,139,250,0.18)' : 'rgba(124,58,237,0.15)'}
+            strokeWidth={2}
+            isAnimationActive={!reduceMotion}
+          />
+        </AreaChart>
       </ResponsiveContainer>
     </div>
   );

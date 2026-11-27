@@ -17,13 +17,17 @@ import {
   Menu,
   X,
   HardDrive,
-  ChevronRight
+  ChevronRight,
+  Activity,
+  PlayCircle
 } from 'lucide-react';
 import { useDashboard } from '../context/DashboardContext';
 import ToastContainer from '../components/ToastContainer';
 
 export const NAV_ITEMS = [
   { to: '/', label: 'Landing Home', icon: Home },
+  { to: '/control', label: 'Execution Control', icon: PlayCircle },
+  { to: '/benchmark', label: 'Benchmark Monitor', icon: Activity },
   { to: '/dashboard', label: 'Main Dashboard', icon: LayoutDashboard },
   { to: '/analytics', label: 'Privacy Analytics', icon: PieChart },
   { to: '/pipeline', label: 'Pipeline Stages', icon: Workflow },
@@ -35,7 +39,17 @@ export const NAV_ITEMS = [
 ];
 
 export default function DashboardLayout({ children }) {
-  const { theme, themeManual, toggleTheme, activeRun } = useDashboard();
+  const {
+    theme,
+    themeManual,
+    toggleTheme,
+    activeRun,
+    liveExecution,
+    sessionDatasets,
+    switchActiveRun,
+    loadVerifiedBaseline,
+    clearActiveRun
+  } = useDashboard();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   useEffect(() => {
@@ -211,25 +225,51 @@ export default function DashboardLayout({ children }) {
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
+              <select
+                aria-label="Global Active Dataset"
+                value={activeRun?.id || 'none'}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === 'none') clearActiveRun();
+                  else if (val === 'verified-stage-6') loadVerifiedBaseline();
+                  else switchActiveRun(val);
+                }}
+                className="hidden lg:block max-w-[230px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900/90 px-2.5 py-1.5 text-[11px] font-bold text-slate-800 dark:text-slate-100 focus:border-cyan-500 focus:outline-none"
+              >
+                <option value="none">No Active Dataset</option>
+                {sessionDatasets.map((ds) => (
+                  <option key={ds.id} value={ds.id}>
+                    {ds.label} ({ds.counts?.files_total ?? 0} files)
+                  </option>
+                ))}
+                <option value="verified-stage-6">Historical Reference: Stage 6 (200 files)</option>
+              </select>
+
               <span
                 className={`hidden md:inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold ${
                   activeRun
                     ? activeRun.sourceKind === 'verified-benchmark'
-                      ? 'border-cyan-300 dark:border-cyan-500/35 bg-cyan-50 dark:bg-cyan-500/10 text-cyan-800 dark:text-cyan-300'
+                      ? 'border-amber-300 dark:border-amber-500/35 bg-amber-50 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300'
                       : 'border-emerald-300 dark:border-emerald-500/35 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
-                    : 'border-amber-300 dark:border-amber-500/35 bg-amber-50 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300'
+                    : 'border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300'
                 }`}
               >
                 <span
                   className={`h-2 w-2 rounded-full ${
-                    activeRun ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'
+                    activeRun
+                      ? activeRun.sourceKind === 'live-run'
+                        ? 'bg-cyan-500 animate-pulse'
+                        : activeRun.sourceKind === 'verified-benchmark'
+                          ? 'bg-amber-500'
+                          : 'bg-emerald-500'
+                      : 'bg-slate-400'
                   }`}
                 />
                 {activeRun
-                  ? activeRun.sourceKind === 'verified-benchmark'
-                    ? 'Verified Stage 6 Snapshot'
-                    : `Local Report (${activeRun.counts?.files_total ?? 0} files)`
-                  : 'Empty State'}
+                  ? activeRun.sourceKind === 'live-run'
+                    ? `Live: ${liveExecution?.state || 'RUNNING'}`
+                    : `${activeRun.provenanceBadge || activeRun.label} (${activeRun.counts?.files_total ?? 0})`
+                  : 'No Active Dataset'}
               </span>
 
               {/* Visible Theme Toggle Across Desktop, Tablet, Mobile */}

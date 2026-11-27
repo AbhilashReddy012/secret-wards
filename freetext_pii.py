@@ -12,9 +12,11 @@ deterministic rules:
 """
 from __future__ import annotations
 
+import bisect
 import datetime as dt
 import re
 import unicodedata
+from functools import lru_cache
 from typing import Callable
 
 from hidden_pii import build_detection_shadow
@@ -36,8 +38,11 @@ _GENERIC_SINGLE_NAME_TOKENS = frozenset({
     "devi", "kumar", "kumari", "singh", "bano", "begum", "khatoon", "khatun",
     "bai", "lal", "ram", "prasad", "sharma", "verma", "yadav", "patel",
     "khan", "ahmed", "ali", "md", "mohd", "mohammad", "sri", "smt",
+    "synthetic", "fictional", "sample", "demo", "test", "case", "subject",
+    "record", "relative", "guardian", "contact", "person", "patient",
     "देवी", "कुमार", "कुमारी", "सिंह", "बानो", "बेगम", "खातून", "लाल", "राम",
     "प्रसाद", "शर्मा", "वर्मा", "यादव", "पटेल", "खान", "अहमद", "अली", "मोहम्मद",
+    "काल्पनिक", "नमूना", "परीक्षण", "डेमो", "मरीज", "रोगी", "व्यक्ति",
 })
 
 _MONTH_MAP = {
@@ -96,10 +101,10 @@ _ADDRESS_CONTEXT_RE = re.compile(r"(?:Address|पता|H\.?\s*No|House|Makan|�
 
 # Labeled fields in clinical notes / discharge summaries / prescriptions
 _PATIENT_LABEL_RE = re.compile(
-    r"(?:^|(?<=[\s,;|(]))"
-    r"(?:Patient\s*Name|Pt\.?\s*Name|Full\s*Name|मरीज़\s*का\s*नाम|मरीज\s*का\s*नाम|रोगी\s*का\s*नाम|(?<!का\s)नाम|(?<!Father's\s)(?<!Mother's\s)(?<!Relative\s)(?<!Guardian\s)(?<!Husband's\s)(?<!Wife's\s)Name)\s*:\s*"
+    r"(?:^|(?<=[\s,;|(#]))"
+    r"(?:Patient(?:\s*Name)?|Pt\.?(?:\s*Name)?|Full\s*Name|मरीज़\s*का\s*नाम|मरीज\s*का\s*नाम|रोगी\s*का\s*नाम|(?<!का\s)नाम|(?<!Father's\s)(?<!Mother's\s)(?<!Relative\s)(?<!Guardian\s)(?<!Husband's\s)(?<!Wife's\s)Name)\s*:\s*"
     r"([^\n,;|]+?)"
-    r"(?=\s{2,}(?:[A-Z\u0900-\u097F][^:\n]{0,28}:)|\s+\b(?:Age(?:/Sex)?|Sex|Gender|UHID|Reg\.?\s*No|IPD|Mob(?:ile)?|DOB|Date|आयु|उम्र|पंजीकरण)\b|[,;\n|]|$)",
+    r"(?=\s{2,}(?:[A-Z\u0900-\u097F][^:\n]{0,28}:)|\s+\b(?:Age(?:/Sex)?|Sex|Gender|UHID|Reg\.?\s*No|IPD|Mob(?:ile)?|Ph(?:one)?|DOB|Date|आयु|उम्र|पंजीकरण)\b|\s+(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b|[,;\n|]|$)",
     re.IGNORECASE,
 )
 _RELATIVE_LABEL_RE = re.compile(
@@ -110,8 +115,8 @@ _RELATIVE_LABEL_RE = re.compile(
     re.IGNORECASE,
 )
 _INLINE_REL_RE = re.compile(
-    r"(?<![A-Za-z/])([SDW]/[Oo])\s+([^\n,();|]{2,45}?)"
-    r"(?=\s*(?:[,();\n|]|$|\b(?:Mob(?:ile)?|Ph(?:one)?|Tel|Ward|House|H\.?\s*No|Makan|Address|Vill|Gram|Tehsil|Distt)\b))",
+    r"(?<![A-Za-z/])([SDW]/[Oo])\s+([^\n\t,();|]{2,45}?)"
+    r"(?=\s*(?:[\t,();\n|]|$|\b(?:Mob(?:ile)?|Ph(?:one)?|Tel|Ward|House|H\.?\s*No|Makan|Address|Vill|Gram|Tehsil|Distt)\b))",
     re.IGNORECASE,
 )
 _CARE_OF_REL_RE = re.compile(
@@ -132,13 +137,14 @@ _VILLAGE_LABEL_RE = re.compile(r"(?:Village|Vill\.?|ग्राम|गाँव
 _LOCALITY_LABEL_RE = re.compile(r"(?:Mohalla|Locality|मोहल्ला)\s*:\s*([^\n,;]+)", re.IGNORECASE)
 
 _AGE_LABEL_RE = re.compile(
-    r"(?:Age/Sex|Age|आयु|उम्र)\s*:\s*(\d{1,3})\s*(?:(?:Yrs?|Years?|Y|वर्ष|साल)(?:\s*/\s*[A-Za-z\u0900-\u097F]+)?|/\s*[A-Za-z\u0900-\u097F]+)?",
+    r"\b(?:Age/Sex|Age|आयु|उम्र)\s*:\s*(\d{1,3})\s*(?:(?:Yrs?|Years?|Y|वर्ष|साल)(?:\s*/\s*[A-Za-z\u0900-\u097F]+)?|/\s*[A-Za-z\u0900-\u097F]+)?",
     re.IGNORECASE,
 )
 _INLINE_AGE_SEX_RE = re.compile(r"\b(\d{1,3})\s*(Yrs?\s*/\s*[MFmf]|Y\s*/\s*[MFmf])\b")
 _DOB_LABEL_RE = re.compile(r"(?:DOB|Date\s+of\s+Birth|Birth\s*Date|जन्म\s*तिथि)\s*:\s*([^\s,\n]+)", re.IGNORECASE)
 _DATE_LABEL_RE = re.compile(
-    r"(?:Date\s+of\s+Admission|Date\s+of\s+Discharge|Date|Visit|भर्ती\s*की\s*तारीख|छुट्टी\s*की\s*तारीख|तारीख)\s*:\s*([^\n]+)",
+    r"(?:Date\s+of\s+Admission|Date\s+of\s+Discharge|Date|Visit|भर्ती\s*की\s*तारीख|छुट्टी\s*की\s*तारीख|तारीख)\s*:\s*"
+    r"((?:\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{1,2}\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)(?:\s+\d{4})?|[^\s.,;)|\]\n]+))",
     re.IGNORECASE,
 )
 _NURSING_DATE_PREFIX_RE = re.compile(r"(?m)^\s*(\d{1,2}[./-]\d{1,2}[./-]\d{4})\b")
@@ -150,22 +156,23 @@ _DAY_MONTH_RE = re.compile(
 _ANY_NUMERIC_DATE_RE = re.compile(r"\b(\d{1,2})([./-])(\d{1,2})\2(\d{4})\b")
 
 # Direct identifier patterns (run on digit-normalized shadow string)
-_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
+_EMAIL_RE = re.compile(r"(?<![\w.+-])[\w.+-]{1,64}@[\w-]{1,63}\.[\w.]{1,63}")
 _ABHA_14_RE = re.compile(r"(?<!\d)\d{2}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}(?!\d)")
-_ABHA_ADDR_RE = re.compile(r"[\w.-]+@(?:abdm|sbx|ndhm)\b", re.IGNORECASE)
+_ABHA_ADDR_RE = re.compile(r"(?<![\w.-])[\w.-]{1,64}@(?:abdm|sbx|ndhm)\b", re.IGNORECASE)
 _AADHAAR_12_RE = re.compile(r"(?<!\d)\d{4}[\s-]?\d{4}[\s-]?\d{4}(?!\d)")
 _AADHAAR_MASKED_RE = re.compile(r"\b[Xx*]{4}[\s-]?[Xx*]{4}[\s-]?\d{4}\b")
 _PAN_RE = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b")
 _INSURANCE_RE = re.compile(r"\b(?:PMJAY[-/][A-Z]{2}[-/]\d{6,14}|POL[-/]\d{2,}[-/]\d{4,})\b")
 _MRN_RE = re.compile(
-    r"\b(?:UHID|MRN|JJH|SNJ|DHH\d*|IPD|IP|ADM|REG)(?:[-/][A-Z]{2,5})?[-/]?(?:\d{2,4}[-/])*\d{4,}\b"
+    r"\b(?:UHID|MRN|JJH|SNJ|DHH\d*|IPD|IP|ADM|REG)(?:(?:[-/][A-Z]{2,5})?[-/](?:\d{2,4}[-/])*\d{3,}|\d{5,})\b"
 )
 _LABELED_PHONE_RE = re.compile(
     r"(?:Mob(?:ile)?|Ph(?:one)?|Tel(?:ephone)?|Call(?:\s+karo)?|मोबाइल|फ़ोन)\s*[:.]?\s*"
-    r"((?:\+?91[\s-]?)?0?[6-9]\d{2,4}[\s-]?\d{3,5}(?:[\s-]?\d{3,4})?)",
+    r"((?:\+?91[\s-]?)?0?[6-9]\d{2,4}[\s-]?\d{3,5}(?:[\s-]?\d{3,4})?|\+\d{1,3}[-.\s]?(?:\(\d{3}\)|\d{3})[-.\s]?\d{3}[-.\s]?\d{4})",
     re.IGNORECASE,
 )
 _PHONE_RE = re.compile(r"(?<![A-Za-z0-9])(?:\+?91[\s-]?)?0?[6-9]\d{4}[\s-]?\d{5}(?![A-Za-z0-9])")
+_INTL_PHONE_RE = re.compile(r"(?<!\d)\+\d{1,3}[-.\s](?:\(\d{3}\)|\d{3})[-.\s]\d{3}[-.\s]\d{4}(?!\d)")
 
 # Inline address / location fragments
 _HOUSE_INLINE_RE = re.compile(
@@ -232,6 +239,8 @@ _WITNESSED_BY_RE = re.compile(
 )
 
 _TEHSIL_DIST_SPLIT_RE = re.compile(r"\b(Tehsil|Distt\.?|District)\b|(तहसील|जिला)", re.IGNORECASE)
+_HAS_DIGIT_RE = re.compile(r"\d")
+_TOK_SPLIT_RE = re.compile(r"[^A-Za-z0-9\u0900-\u097F]+")
 
 
 def shadow_ascii_digits(text: str) -> str:
@@ -299,6 +308,24 @@ def _infer_doc_mdy(shadow: str) -> bool:
         if b > 12:
             saw_second_gt_12 = True
     return saw_second_gt_12 and not saw_first_gt_12
+
+
+_LEADING_DATE_SPAN_RE = re.compile(
+    r"^(?:\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{1,2}\s+"
+    r"(?:January|February|March|April|May|June|July|August|September|October|November|December))"
+    r"(?=$|[\s.,;)|\]])",
+    re.IGNORECASE,
+)
+
+
+def _leading_date_token(raw: str) -> tuple[int, int] | None:
+    """Return (start, end) offsets of a leading date token inside raw, keeping trailing punctuation/text."""
+    lstripped = raw.lstrip()
+    lead_ws = len(raw) - len(lstripped)
+    m = _LEADING_DATE_SPAN_RE.match(shadow_ascii_digits(lstripped))
+    if not m:
+        return None
+    return lead_ws, lead_ws + m.end()
 
 
 def _shift_any_date_in_text(
@@ -433,6 +460,13 @@ def _is_valid_name_candidate(name: str) -> bool:
     return True
 
 
+@lru_cache(maxsize=1024)
+def _compile_prop_regex(tokens: tuple[str, ...]) -> re.Pattern:
+    """Cache combined local-name propagation pattern per unique token set (bounded LRU)."""
+    alts = "|".join(re.escape(tok) for tok in tokens)
+    return re.compile(rf"(?<!\w)({alts})(?:'s|’s)?(?!\w)", re.IGNORECASE)
+
+
 def _extract_relative_replacement(raw: str) -> str:
     m = re.match(r"^\s*((?:[SDW]/[Oo]|C/[Oo])\s+)(.+)$", raw, re.IGNORECASE)
     if m:
@@ -464,6 +498,10 @@ def clean_free_text(
     if not shadow or not shadow.strip():
         return text, False
 
+    has_digit = bool(_HAS_DIGIT_RE.search(shadow))
+    has_at = "@" in shadow
+    is_ascii = shadow.isascii()
+
     protected_shadow = find_protected_spans(shadow, shadow)
     protected = _merge_spans([
         (orig_starts[ps], orig_ends[pe - 1])
@@ -471,7 +509,7 @@ def clean_free_text(
         if 0 <= ps < pe <= len(shadow)
     ])
     if prefer_mdy is None:
-        prefer_mdy = _infer_doc_mdy(shadow)
+        prefer_mdy = _infer_doc_mdy(shadow) if has_digit else False
 
     claimed: list[tuple[int, int]] = list(protected)
     edits: list[tuple[int, int, str]] = []
@@ -486,11 +524,10 @@ def clean_free_text(
         s, e = orig_starts[ss], orig_ends[se - 1]
         if s >= e or _overlaps(s, e, claimed):
             return False
-        claimed.append((s, e))
-        claimed.sort()
+        bisect.insort(claimed, (s, e))
         edits.append((s, e, repl))
         if out_tokens is not None and count_ident:
-            for tok in re.split(r"[^A-Za-z0-9\u0900-\u097F]+", shadow[ss:se]):
+            for tok in _TOK_SPLIT_RE.split(shadow[ss:se]):
                 if len(tok) >= 3:
                     out_tokens.add(tok.casefold())
         if count_ident:
@@ -557,7 +594,7 @@ def clean_free_text(
     dob_suppressed = bool(getattr(qi_policy, "dob_suppressed", False)) if qi_policy is not None else False
     age_suppressed = bool(getattr(qi_policy, "age_suppressed", False)) if qi_policy is not None else False
 
-    if age_band_fn is not None:
+    if age_band_fn is not None and has_digit:
         for m in _AGE_LABEL_RE.finditer(shadow):
             age_i = int(m.group(1))
             if 0 <= age_i <= 125:
@@ -590,73 +627,93 @@ def clean_free_text(
     if shift_date_fn is not None and shift_key:
         if not dob_suppressed:
             for m in _DOB_LABEL_RE.finditer(shadow):
-                shifted, ok = _shift_any_date_in_text(m.group(1), shift_key, prefer_mdy, shift_date_fn)
-                add_edit(m.start(1), m.end(1), shifted if ok else "[DOB]", count_ident=not ok, is_gen=ok)
+                span = _leading_date_token(m.group(1))
+                if span:
+                    s_off, e_off = m.start(1) + span[0], m.start(1) + span[1]
+                    shifted, ok = _shift_any_date_in_text(shadow[s_off:e_off], shift_key, prefer_mdy, shift_date_fn)
+                    add_edit(s_off, e_off, shifted if ok else "[DOB]", count_ident=not ok, is_gen=ok)
+                else:
+                    shifted, ok = _shift_any_date_in_text(m.group(1), shift_key, prefer_mdy, shift_date_fn)
+                    add_edit(m.start(1), m.end(1), shifted if ok else "[DOB]", count_ident=not ok, is_gen=ok)
         for m in _DATE_LABEL_RE.finditer(shadow):
-            raw_dt = m.group(1).strip()
-            shifted, ok = _shift_any_date_in_text(raw_dt, shift_key, prefer_mdy, shift_date_fn)
-            if ok:
-                add_edit(m.start(1), m.end(1), shifted, count_ident=False, is_gen=True)
-        for m in _NURSING_DATE_PREFIX_RE.finditer(shadow):
-            shifted, ok = _shift_any_date_in_text(m.group(1), shift_key, prefer_mdy, shift_date_fn)
-            if ok:
-                add_edit(m.start(1), m.end(1), shifted, count_ident=False, is_gen=True)
-        for m in _WHATSAPP_DATE_RE.finditer(shadow):
-            parts = m.group(1).split("/")
-            if len(parts) == 3:
-                try:
-                    d = dt.date(2000 + int(parts[2]), int(parts[1]), int(parts[0]))
-                    sd = shift_date_fn(d, shift_key)
-                    add_edit(
-                        m.start(1), m.end(1),
-                        f"{sd.day:02d}/{sd.month:02d}/{sd.year % 100:02d}",
-                        count_ident=False, is_gen=True,
-                    )
-                except ValueError:
-                    pass
+            raw_dt = m.group(1)
+            span = _leading_date_token(raw_dt)
+            if span:
+                s_off, e_off = m.start(1) + span[0], m.start(1) + span[1]
+                shifted, ok = _shift_any_date_in_text(shadow[s_off:e_off], shift_key, prefer_mdy, shift_date_fn)
+                if ok:
+                    add_edit(s_off, e_off, shifted, count_ident=False, is_gen=True)
+            else:
+                shifted, ok = _shift_any_date_in_text(raw_dt.strip(), shift_key, prefer_mdy, shift_date_fn)
+                if ok:
+                    add_edit(m.start(1), m.end(1), shifted, count_ident=False, is_gen=True)
+        if has_digit:
+            for m in _NURSING_DATE_PREFIX_RE.finditer(shadow):
+                shifted, ok = _shift_any_date_in_text(m.group(1), shift_key, prefer_mdy, shift_date_fn)
+                if ok:
+                    add_edit(m.start(1), m.end(1), shifted, count_ident=False, is_gen=True)
+            for m in _WHATSAPP_DATE_RE.finditer(shadow):
+                parts = m.group(1).split("/")
+                if len(parts) == 3:
+                    try:
+                        d = dt.date(2000 + int(parts[2]), int(parts[1]), int(parts[0]))
+                        sd = shift_date_fn(d, shift_key)
+                        add_edit(
+                            m.start(1), m.end(1),
+                            f"{sd.day:02d}/{sd.month:02d}/{sd.year % 100:02d}",
+                            count_ident=False, is_gen=True,
+                        )
+                    except ValueError:
+                        pass
 
     # ---- 2. Direct identifiers anywhere in free text (on shadow) ----
-    for m in _EMAIL_RE.finditer(shadow):
-        add_edit(m.start(), m.end(), "[EMAIL]")
-    for m in _ABHA_ADDR_RE.finditer(shadow):
-        add_edit(m.start(), m.end(), "[ABHA]")
-    for m in _ABHA_14_RE.finditer(shadow):
-        add_edit(m.start(), m.end(), "[ABHA]")
-    for m in _AADHAAR_MASKED_RE.finditer(shadow):
-        add_edit(m.start(), m.end(), "[AADHAAR]")
-    for m in _AADHAAR_12_RE.finditer(shadow):
-        add_edit(m.start(), m.end(), "[AADHAAR]")
-    for m in _PAN_RE.finditer(shadow):
-        add_edit(m.start(), m.end(), "[PAN]")
-    for m in _INSURANCE_RE.finditer(shadow):
-        add_edit(m.start(), m.end(), "[INSURANCE_ID]")
-    for m in _MRN_RE.finditer(shadow):
-        add_edit(m.start(), m.end(), "[MRN]")
-    for m in _LABELED_PHONE_RE.finditer(shadow):
-        digits = re.sub(r"\D", "", m.group(1))
-        if len(digits) in (10, 11, 12):
-            add_edit(m.start(1), m.end(1), "[PHONE]")
-    for m in _PHONE_RE.finditer(shadow):
-        add_edit(m.start(), m.end(), "[PHONE]")
+    if has_at:
+        for m in _EMAIL_RE.finditer(shadow):
+            add_edit(m.start(), m.end(), "[EMAIL]")
+        for m in _ABHA_ADDR_RE.finditer(shadow):
+            add_edit(m.start(), m.end(), "[ABHA]")
+    if has_digit:
+        for m in _ABHA_14_RE.finditer(shadow):
+            add_edit(m.start(), m.end(), "[ABHA]")
+        for m in _AADHAAR_MASKED_RE.finditer(shadow):
+            add_edit(m.start(), m.end(), "[AADHAAR]")
+        for m in _AADHAAR_12_RE.finditer(shadow):
+            add_edit(m.start(), m.end(), "[AADHAAR]")
+        for m in _PAN_RE.finditer(shadow):
+            add_edit(m.start(), m.end(), "[PAN]")
+        for m in _INSURANCE_RE.finditer(shadow):
+            add_edit(m.start(), m.end(), "[INSURANCE_ID]")
+        for m in _MRN_RE.finditer(shadow):
+            add_edit(m.start(), m.end(), "[MRN]")
+        for m in _LABELED_PHONE_RE.finditer(shadow):
+            digits = re.sub(r"\D", "", m.group(1))
+            if len(digits) in (10, 11, 12):
+                add_edit(m.start(1), m.end(1), "[PHONE]")
+        for m in _PHONE_RE.finditer(shadow):
+            add_edit(m.start(), m.end(), "[PHONE]")
+        for m in _INTL_PHONE_RE.finditer(shadow):
+            add_edit(m.start(), m.end(), "[PHONE]")
 
     # ---- 3. Inline address fragments ----
-    for m in _HOUSE_INLINE_RE.finditer(shadow):
-        add_edit(m.start(), m.end(), "[HOUSE]")
+    if has_digit:
+        for m in _HOUSE_INLINE_RE.finditer(shadow):
+            add_edit(m.start(), m.end(), "[HOUSE]")
+        for m in _PIN_INLINE_RE.finditer(shadow):
+            add_edit(m.start(1), m.end(1), "[PIN]")
     for m in _MOHALLA_INLINE_RE.finditer(shadow):
         add_edit(m.start(), m.end(), "[LOCALITY]")
     for m in _VILLAGE_INLINE_RE.finditer(shadow):
         add_edit(m.start(), m.end(), "[VILLAGE]")
     for m in _LANDMARK_INLINE_RE.finditer(shadow):
         add_edit(m.start(), m.end(), "[LANDMARK]")
-    for m in _PIN_INLINE_RE.finditer(shadow):
-        add_edit(m.start(1), m.end(1), "[PIN]")
 
     # ---- 4. Contextual multilingual person-name cues ----
-    for m in _WHATSAPP_HEADER_RE.finditer(shadow):
-        val = _clean_name_candidate(m.group(1))
-        if _is_valid_name_candidate(val):
-            if add_edit(m.start(1), m.end(1), "[NAME]"):
-                extracted_names.append((val, "[NAME]"))
+    if has_digit:
+        for m in _WHATSAPP_HEADER_RE.finditer(shadow):
+            val = _clean_name_candidate(m.group(1))
+            if _is_valid_name_candidate(val):
+                if add_edit(m.start(1), m.end(1), "[NAME]"):
+                    extracted_names.append((val, "[NAME]"))
 
     for m in _REPORT_OF_RE.finditer(shadow):
         val = _clean_name_candidate(m.group(1))
@@ -664,29 +721,28 @@ def clean_free_text(
             if add_edit(m.start(1), m.end(1), "[NAME]"):
                 extracted_names.append((val, "[NAME]"))
 
-    for rx in (
-        _HINGLISH_HONORIFIC_RE,
-        _DEVA_HONORIFIC_RE,
-        _DEVA_TITLE_RE,
-    ):
+    hon_rxs = (_HINGLISH_HONORIFIC_RE,) if is_ascii else (_HINGLISH_HONORIFIC_RE, _DEVA_HONORIFIC_RE, _DEVA_TITLE_RE)
+    for rx in hon_rxs:
         for m in rx.finditer(shadow):
             cand = _clean_name_candidate(m.group(1))
             if _is_valid_name_candidate(cand):
                 if add_edit(m.start(), m.end(), "[NAME]"):
                     extracted_names.append((cand, "[NAME]"))
 
-    for rx in (
-        _HINGLISH_POSTPOS_RE,
-        _DEVA_SENTENCE_SUBJ_RE,
-        _NURSING_KCO_NAME_RE,
-        _VISITOR_ATTENDANT_RE,
-        _NOTE_WO_SO_RE,
-        _FROM_ATTENDANT_RE,
-        _CALLED_BY_RE,
-        _DOC_FOR_NAME_RE,
-        _REFERRAL_NAME_RE,
-        _WITNESSED_BY_RE,
-    ):
+    cue_rxs = (
+        (
+            _HINGLISH_POSTPOS_RE, _NURSING_KCO_NAME_RE, _VISITOR_ATTENDANT_RE,
+            _NOTE_WO_SO_RE, _FROM_ATTENDANT_RE, _CALLED_BY_RE,
+            _DOC_FOR_NAME_RE, _REFERRAL_NAME_RE, _WITNESSED_BY_RE,
+        )
+        if is_ascii
+        else (
+            _HINGLISH_POSTPOS_RE, _DEVA_SENTENCE_SUBJ_RE, _NURSING_KCO_NAME_RE,
+            _VISITOR_ATTENDANT_RE, _NOTE_WO_SO_RE, _FROM_ATTENDANT_RE, _CALLED_BY_RE,
+            _DOC_FOR_NAME_RE, _REFERRAL_NAME_RE, _WITNESSED_BY_RE,
+        )
+    )
+    for rx in cue_rxs:
         for m in rx.finditer(shadow):
             cand = _clean_name_candidate(m.group(1))
             if _is_valid_name_candidate(cand):
@@ -719,12 +775,13 @@ def clean_free_text(
                     seen_prop.add(p_low)
                     prop_targets.append((p_clean, tag))
 
-    prop_targets.sort(key=lambda item: -len(item[0]))
-    for name_tok, tag in prop_targets:
-        esc = re.escape(name_tok)
-        pat = re.compile(rf"(?<!\w){esc}(?:'s|’s)?(?!\w)", re.IGNORECASE)
+    if prop_targets:
+        tag_by_low = {tok.casefold(): tag for tok, tag in prop_targets}
+        sorted_toks = tuple(sorted((tok for tok, _ in prop_targets), key=lambda s: (-len(s), s)))
+        pat = _compile_prop_regex(sorted_toks)
         for m in pat.finditer(shadow):
-            add_edit(m.start(), m.end(), tag)
+            matched_base = m.group(1).casefold()
+            add_edit(m.start(), m.end(), tag_by_low.get(matched_base, "[NAME]"))
 
     if on_identifier is not None and ident_count:
         on_identifier(ident_count)

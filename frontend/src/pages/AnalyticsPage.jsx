@@ -19,13 +19,19 @@ export default function AnalyticsPage() {
   const [lineMode, setLineMode] = useState('volume');
 
   const counts = activeRun?.counts || {};
+  const ingestionSummary = activeRun?.ingestionSummary || null;
   const audit = activeRun?.privacyAudit || {};
   const aggregates = activeRun?.aggregates || {};
 
-  const fileSplitData = activeRun
+  const effectiveRecords = Math.max(
+    counts.records_processed ?? 0,
+    ingestionSummary?.data_entities_detected ?? 0
+  );
+
+  const recordSplitData = activeRun
     ? [
-        { name: 'Sanitized Files', value: counts.files_sanitized ?? 0, color: '#10b981' },
-        { name: 'Quarantined Files', value: counts.files_quarantined ?? 0, color: '#f59e0b' }
+        { name: 'Sanitized Records', value: effectiveRecords, color: '#10b981' },
+        { name: 'Quarantined Records', value: counts.records_quarantined ?? 0, color: '#f59e0b' }
       ]
     : [];
 
@@ -44,14 +50,26 @@ export default function AnalyticsPage() {
 
   const qiBreakdownData = activeRun
     ? [
-        { name: 'QI Generalized', value: counts.records_generalized ?? 0, color: '#8b5cf6' },
+        { name: 'QI Generalized Records', value: counts.records_generalized ?? 0, color: '#8b5cf6' },
         {
           name: 'Unmodified Clinical Records',
-          value: Math.max(0, (counts.records_processed ?? 0) - (counts.records_generalized ?? 0)),
+          value: Math.max(0, effectiveRecords - (counts.records_generalized ?? 0)),
           color: '#14b8a6'
         }
       ]
     : [];
+
+  const recordsByCategoryData = aggregates.directoryRecordsDistribution?.length
+    ? aggregates.directoryRecordsDistribution
+    : aggregates.directoryDistribution?.length === 1 && effectiveRecords > 0
+      ? [{ directory: aggregates.directoryDistribution[0].directory, count: effectiveRecords }]
+      : aggregates.directoryDistribution || [];
+
+  const recordsByFormatData = aggregates.extensionRecordsDistribution?.length
+    ? aggregates.extensionRecordsDistribution
+    : aggregates.extensionDistribution?.length === 1 && effectiveRecords > 0
+      ? [{ extension: aggregates.extensionDistribution[0].extension, count: effectiveRecords }]
+      : aggregates.extensionDistribution || [];
 
   return (
     <div className="space-y-6 pb-8">
@@ -70,18 +88,18 @@ export default function AnalyticsPage() {
         <EmptyState />
       ) : (
         <>
-          {/* Pie / Donut Row */}
+          {/* Pie / Donut Row (Record Counts) */}
           <div className="grid gap-6 lg:grid-cols-3">
             <div className="glass-panel rounded-2xl p-5 shadow-sm dark:shadow-glass">
               <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                Sanitized vs Quarantined Files
+                Sanitized vs Quarantined Records
               </h2>
               <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-                <code className="code-chip">files_sanitized</code> vs{' '}
-                <code className="code-chip">files_quarantined</code>
+                <strong className="tabular-nums">{effectiveRecords}</strong> records processed across{' '}
+                <strong className="tabular-nums">{counts.files_sanitized ?? 0}</strong> sanitized file(s)
               </p>
               <div className="mt-3">
-                <DonutBreakdownChart data={fileSplitData} />
+                <DonutBreakdownChart data={recordSplitData} />
               </div>
             </div>
 
@@ -100,7 +118,7 @@ export default function AnalyticsPage() {
 
             <div className="glass-panel rounded-2xl p-5 shadow-sm dark:shadow-glass">
               <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                Quasi-Identifier Generalization Scope
+                Quasi-Identifier Generalization Scope (Records)
               </h2>
               <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
                 Generalized: <strong className="tabular-nums">{counts.records_generalized ?? 0}</strong> • QI spans suppressed:{' '}
@@ -112,19 +130,33 @@ export default function AnalyticsPage() {
             </div>
           </div>
 
-          {/* Bar Charts Row */}
-          <div className="grid gap-6 lg:grid-cols-2">
+          {/* Bar Charts Row (Record Counts) */}
+          <div className="grid gap-6 lg:grid-cols-3">
             <div className="glass-panel rounded-2xl p-5 shadow-sm dark:shadow-glass">
               <div>
                 <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                  Sanitized Files by Subdirectory (<code className="code-chip">sanitized/*/</code>)
+                  Sanitized Records by Subdirectory (<code className="code-chip">sanitized/*/</code>)
                 </h2>
                 <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-                  Derived cleanly from sanitized output folders (zero personal filenames)
+                  No. of sanitized records per output folder (zero personal filenames)
                 </p>
               </div>
               <div className="mt-4">
-                <DirectoryBarChart data={aggregates.directoryDistribution} />
+                <DirectoryBarChart data={recordsByCategoryData} seriesLabel="Sanitized Records" />
+              </div>
+            </div>
+
+            <div className="glass-panel rounded-2xl p-5 shadow-sm dark:shadow-glass">
+              <div>
+                <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  Sanitized Records by Format
+                </h2>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                  No. of sanitized records per input/output extension
+                </p>
+              </div>
+              <div className="mt-4">
+                <DirectoryBarChart data={recordsByFormatData} dataKeyName="extension" seriesLabel="Records" />
               </div>
             </div>
 
@@ -132,14 +164,14 @@ export default function AnalyticsPage() {
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                    Stage 0 Baseline vs Stage 6 Secured (%)
+                    Historical Reference Comparison: Stage 0 vs Stage 6 (%)
                   </h2>
                   <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-                    Verified Stage 0 (84.1% leaked) vs Stage 6 (0.1% checker match, 0 row leaks)
+                    Historical reference comparison on the 200-file dev corpus
                   </p>
                 </div>
-                <span className="rounded-full border border-cyan-300 dark:border-cyan-500/35 bg-cyan-50 dark:bg-cyan-500/10 px-2.5 py-0.5 text-[10px] font-bold text-cyan-800 dark:text-cyan-300">
-                  Verified Benchmark
+                <span className="rounded-full border border-amber-300 dark:border-amber-500/35 bg-amber-50 dark:bg-amber-500/10 px-2.5 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                  Historical Reference Only
                 </span>
               </div>
               <div className="mt-4">

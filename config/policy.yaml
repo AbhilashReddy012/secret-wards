@@ -1,4 +1,9 @@
 # Your privacy rules. main.py reads simple "key: value" lines.
 age_band_years: 5          # ages become bands like 45-49 (the band must contain the true age)
 date_shift_max_days: 180   # every date of one patient moves by the same secret offset
-min_group_size: 5          # TODO: suppress or widen quasi-identifier combos rarer than this (k-anonymity)
+min_group_size: 5          # suppress or widen quasi-identifier combos rarer than this (k-anonymity)
+max_file_bytes: 10485760   # 10 MB per input file resource guard
+max_files: 10000           # maximum files processed in a single invocation
+max_json_depth: 2048       # maximum JSON nesting depth before safe quarantine
+max_base64_bytes: 2097152  # 2 MB decoded Base64 attachment guard
+max_csv_field_bytes: 2097152 # 2 MB maximum CSV/TSV cell size

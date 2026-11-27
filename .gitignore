@@ -20,6 +20,7 @@ truth.json
 *attacker*
 scratch/
 test_stage*.py
+test_datasets_py/
 
 # Environment, secrets & keys
 .env

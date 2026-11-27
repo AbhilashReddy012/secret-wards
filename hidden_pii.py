@@ -21,6 +21,7 @@ import json
 import posixpath
 import re
 import unicodedata
+from functools import lru_cache
 from typing import Callable
 
 # --------------------------------------------------------------------------- Unicode Shadow Normalization
@@ -52,6 +53,7 @@ _HOMOGLYPHS = str.maketrans({
 _ESCAPE_OR_ENTITY_RE = re.compile(r"\\u([0-9a-fA-F]{4})|&#(\d{2,5});|&#x([0-9a-fA-F]{2,4});")
 
 
+@lru_cache(maxsize=1024)
 def _normalize_char(ch: str) -> str:
     """Normalize one character: homoglyphs, Indic digits, and NFKC."""
     ch = ch.translate(_HOMOGLYPHS)
@@ -73,11 +75,14 @@ def build_detection_shadow(text: str) -> tuple[str, list[int], list[int]]:
     Returns (shadow, orig_starts, orig_ends) such that any match shadow[s:e] maps to
     text[orig_starts[s]:orig_ends[e - 1]].
     """
+    n = len(text)
+    if text.isascii() and "\\u" not in text and "&#" not in text:
+        return text, range(n), range(1, n + 1)
+
     shadow_chars: list[str] = []
     orig_starts: list[int] = []
     orig_ends: list[int] = []
 
-    n = len(text)
     i = 0
     while i < n:
         # Check literal \uXXXX or numeric HTML entities &#...; / &#x...;
@@ -157,13 +162,18 @@ def clean_base64_payload(
     *,
     clean_text_fn: Callable[[str], str],
     clean_json_fn: Callable[[object], object] | None = None,
+    max_decoded_bytes: int = 2 * 1024 * 1024,
 ) -> str:
-    """Decode, sanitize, and re-encode a Base64 payload; raise ValueError if binary/corrupt."""
+    """Decode, sanitize, and re-encode a Base64 payload; raise ValueError if binary/corrupt/oversized."""
     compact = "".join(b64_str.split())
+    if (len(compact) * 3) // 4 > max_decoded_bytes:
+        raise ValueError("base64_too_large")
     try:
         raw = base64.b64decode(compact, validate=True)
     except (binascii.Error, ValueError) as exc:
         raise ValueError("corrupt_base64_attachment") from exc
+    if len(raw) > max_decoded_bytes:
+        raise ValueError("base64_too_large")
 
     ct = (content_type or "").split(";", 1)[0].strip().casefold()
     if any(ct.startswith(p) for p in _BINARY_MIME_PREFIXES):
@@ -195,7 +205,7 @@ _PATH_PHONE_RE = re.compile(r"(?<!\d)(?:\+?91)?0?[6-9]\d{9}(?!\d)")
 _PATH_AADHAAR_RE = re.compile(r"(?<!\d)\d{12}(?!\d)")
 _PATH_ABHA_RE = re.compile(r"(?<!\d)\d{14}(?!\d)")
 _PATH_PAN_RE = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b", re.IGNORECASE)
-_PATH_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
+_PATH_EMAIL_RE = re.compile(r"(?<![\w.+-])[\w.+-]{1,64}@[\w-]{1,63}\.[\w.]{1,63}")
 _PATH_MRN_RE = re.compile(
     r"(?:^|[^a-z0-9])(?:uhid|mrn|jjh|snj|dhh\d*|ipd|ip|opd|adm|reg)"
     r"(?:[-_/][a-z]{2,5})?[-_/]?(?:\d{2,4}[-_/])*\d{4,}(?=$|[^a-z0-9])",
@@ -274,7 +284,7 @@ def sanitize_rel_path(
     out_parts: list[str] = []
 
     for idx, part in enumerate(parts[:-1]):
-        if part in ("", ".", "..") or "\x00" in part or ":" in part or _segment_has_pii(part, tokens):
+        if part in ("", ".", "..") or "\x00" in part or ":" in part or len(part.encode("utf-8", errors="ignore")) > 180 or _segment_has_pii(part, tokens):
             tag = _hmac_tag(secret, f"dir:{'/'.join(parts[:idx + 1])}")
             out_parts.append(f"dir_{tag}")
         else:
@@ -283,13 +293,15 @@ def sanitize_rel_path(
     filename = parts[-1]
     if filename in ("", ".", "..") or "\x00" in filename or ":" in filename:
         _, ext = posixpath.splitext(filename.replace("\x00", ""))
+        safe_ext = ext[:16] if len(ext.encode("utf-8", errors="ignore")) <= 16 else ""
         tag = _hmac_tag(secret, f"unsafe:{rel}")
-        out_parts.append(f"doc_{tag}{ext}")
+        out_parts.append(f"doc_{tag}{safe_ext}")
     else:
         stem, ext = posixpath.splitext(filename)
-        if _segment_has_pii(stem, tokens):
+        safe_ext = ext if len(ext.encode("utf-8", errors="ignore")) <= 16 else ""
+        if len(filename.encode("utf-8", errors="ignore")) > 180 or _segment_has_pii(stem, tokens):
             tag = _hmac_tag(secret, f"file:{rel}")
-            out_parts.append(f"doc_{tag}{ext}")
+            out_parts.append(f"doc_{tag}{safe_ext}")
         else:
             out_parts.append(filename)
 
